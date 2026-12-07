@@ -1,0 +1,14 @@
+{
+  "name": "hrms",
+  "private": true,
+  "workspaces": ["apps/api", "apps/web"],
+  "scripts": {
+    "setup": "npm install && npm --workspace @hrms/api run prisma:generate",
+    "db:migrate": "npm --workspace @hrms/api exec prisma migrate dev -- --name init",
+    "db:seed": "npm --workspace @hrms/api run seed",
+    "dev:api": "npm --workspace @hrms/api run start:dev",
+    "dev:web": "npm --workspace @hrms/web run dev",
+    "test": "npm --workspace @hrms/api test",
+    "typecheck": "npm --workspace @hrms/api run typecheck && npm --workspace @hrms/web run typecheck"
+  }
+}

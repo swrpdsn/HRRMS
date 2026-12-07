@@ -8,3 +8,6 @@ dist/
 *.tsbuildinfo
 coverage/
 next-env.d.ts
+
+# Next.js writes this; it is regenerated on build
+next-env.d.ts

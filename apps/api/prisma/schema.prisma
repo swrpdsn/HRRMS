@@ -1,0 +1,711 @@
+// HRMS core data model
+// Conventions:
+//  - Every tenant-owned table carries tenantId and is indexed on it.
+//  - Money is Decimal(18,2). Never Float.
+//  - Nothing is hard-deleted: deletedAt marks retirement, retention policy purges.
+//  - Anything an auditor may ask "what was true on date X" about is effective-dated.
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  // Runtime traffic. On Supabase this is the transaction pooler (6543).
+  url       = env("DATABASE_URL")
+  // Migrations only. Prisma Migrate needs advisory locks and prepared
+  // statements, which the transaction pooler does not support, so it must
+  // reach Postgres directly (5432). See docs/SUPABASE.md.
+  directUrl = env("DIRECT_URL")
+}
+
+// ---------------------------------------------------------------- tenancy
+
+model Tenant {
+  id            String   @id @default(uuid()) @db.Uuid
+  name          String
+  slug          String   @unique
+  legalName     String?
+  status        TenantStatus @default(ACTIVE)
+  // Statutory identifiers of the *tenant*, not of any employee.
+  pan           String?
+  tan           String?
+  pfEstablishmentCode String?
+  esicCode      String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  users         User[]
+  employees     Employee[]
+  legalEntities LegalEntity[]
+  locations     Location[]
+  departments   Department[]
+  designations  Designation[]
+  roles         Role[]
+  auditLogs     AuditLog[]
+  trackingPolicy TrackingPolicy?
+}
+
+enum TenantStatus {
+  ACTIVE
+  SUSPENDED
+  ARCHIVED
+}
+
+/// A tenant may run several registered companies (common in EPC / group structures).
+/// PF, ESIC, PT and TDS all attach here, not to the tenant.
+model LegalEntity {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  name          String
+  cin           String?
+  pan           String?
+  tan           String?
+  pfCode        String?
+  esicCode      String?
+  registeredState String?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  deletedAt     DateTime?
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id])
+  employees     Employee[]
+
+  @@unique([tenantId, name])
+  @@index([tenantId])
+}
+
+// ---------------------------------------------------------------- identity & access
+
+model User {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  email         String
+  passwordHash  String
+  status        UserStatus @default(ACTIVE)
+  mfaSecret     String?
+  mfaEnabled    Boolean  @default(false)
+  lastLoginAt   DateTime?
+  failedLoginCount Int    @default(0)
+  lockedUntil   DateTime?
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+  createdBy     String?  @db.Uuid
+  updatedBy     String?  @db.Uuid
+  deletedAt     DateTime?
+
+  tenant        Tenant   @relation(fields: [tenantId], references: [id])
+  employee      Employee?
+  userRoles     UserRole[]
+  refreshTokens RefreshToken[]
+
+  @@unique([tenantId, email])
+  @@index([tenantId])
+}
+
+enum UserStatus {
+  INVITED
+  ACTIVE
+  DISABLED
+}
+
+model RefreshToken {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  userId      String   @db.Uuid
+  tokenHash   String   @unique
+  familyId    String   @db.Uuid
+  expiresAt   DateTime
+  revokedAt   DateTime?
+  replacedById String? @db.Uuid
+  userAgent   String?
+  ip          String?
+  createdAt   DateTime @default(now())
+
+  user        User     @relation(fields: [userId], references: [id])
+
+  @@index([userId])
+  @@index([familyId])
+}
+
+model Role {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  key         String
+  name        String
+  description String?
+  isSystem    Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+  permissions RolePermission[]
+  userRoles   UserRole[]
+
+  @@unique([tenantId, key])
+  @@index([tenantId])
+}
+
+/// Permissions are global constants (seeded), not tenant data.
+model Permission {
+  id          String   @id @default(uuid()) @db.Uuid
+  key         String   @unique // e.g. "employee.read", "leave.approve"
+  module      String
+  description String?
+
+  roles       RolePermission[]
+}
+
+model RolePermission {
+  roleId       String @db.Uuid
+  permissionId String @db.Uuid
+
+  role         Role       @relation(fields: [roleId], references: [id], onDelete: Cascade)
+  permission   Permission @relation(fields: [permissionId], references: [id], onDelete: Cascade)
+
+  @@id([roleId, permissionId])
+}
+
+model UserRole {
+  userId String @db.Uuid
+  roleId String @db.Uuid
+  /// Optional scope: role applies only within this location / department subtree.
+  scopeType  ScopeType @default(GLOBAL)
+  scopeId    String?   @db.Uuid
+
+  user   User @relation(fields: [userId], references: [id], onDelete: Cascade)
+  role   Role @relation(fields: [roleId], references: [id], onDelete: Cascade)
+
+  @@id([userId, roleId])
+}
+
+enum ScopeType {
+  GLOBAL
+  LOCATION
+  DEPARTMENT
+}
+
+// ---------------------------------------------------------------- org structure
+
+model Location {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  code        String
+  name        String
+  type        LocationType @default(OFFICE)
+  state       String?  // drives PT slab, LWF, S&E Act, minimum wages
+  city        String?
+  timezone    String   @default("Asia/Kolkata")
+  latitude    Decimal? @db.Decimal(10, 7)
+  longitude   Decimal? @db.Decimal(10, 7)
+  geofenceRadiusM Int?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+  assignments EmployeeAssignment[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+enum LocationType {
+  OFFICE
+  PROJECT_SITE
+  PLANT
+  VESSEL
+  RIG
+  CLIENT_SITE
+}
+
+model Department {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  code        String
+  name        String
+  parentId    String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+  parent      Department? @relation("DeptTree", fields: [parentId], references: [id])
+  children    Department[] @relation("DeptTree")
+  assignments EmployeeAssignment[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+model Designation {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  code        String
+  name        String
+  grade       String?
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+  deletedAt   DateTime?
+
+  tenant      Tenant   @relation(fields: [tenantId], references: [id])
+  assignments EmployeeAssignment[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+// ---------------------------------------------------------------- employee
+
+model Employee {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @db.Uuid
+  legalEntityId  String?  @db.Uuid
+  userId         String?  @unique @db.Uuid
+
+  employeeCode   String
+  firstName      String
+  middleName     String?
+  lastName       String
+  dateOfBirth    DateTime? @db.Date
+  gender         Gender?
+  personalEmail  String?
+  workEmail      String?
+  mobile         String?
+
+  dateOfJoining  DateTime  @db.Date
+  dateOfLeaving  DateTime? @db.Date
+  employmentType EmploymentType @default(PERMANENT)
+  status         EmployeeStatus @default(ACTIVE)
+
+  // Statutory identifiers. Aadhaar is stored MASKED + hashed only — see docs/SECURITY.md
+  pan            String?
+  uan            String?
+  pfNumber       String?
+  esicNumber     String?
+  aadhaarLast4   String?
+  aadhaarHash    String?
+
+  /// Background location is opt-in per employee, never company-wide. Head
+  /// office staff stay false; only field and site roles are ever set true,
+  /// and only with consent on record. See docs/LOCATION-TRACKING.md.
+  locationTracked Boolean @default(false)
+
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  createdBy      String?  @db.Uuid
+  updatedBy      String?  @db.Uuid
+  deletedAt      DateTime?
+
+  tenant         Tenant   @relation(fields: [tenantId], references: [id])
+  legalEntity    LegalEntity? @relation(fields: [legalEntityId], references: [id])
+  user           User?    @relation(fields: [userId], references: [id])
+  assignments    EmployeeAssignment[]
+  leaveRequests  LeaveRequest[]      @relation("LeaveRequester")
+  leaveBalances  LeaveBalance[]
+  certifications EmployeeCertification[]
+  documents      Document[]
+  attendanceSessions AttendanceSession[]
+  trackingConsents   TrackingConsent[]
+
+  @@unique([tenantId, employeeCode])
+  @@index([tenantId, status])
+  @@index([tenantId, lastName])
+}
+
+enum Gender {
+  MALE
+  FEMALE
+  OTHER
+  UNDISCLOSED
+}
+
+enum EmploymentType {
+  PERMANENT
+  PROBATION
+  CONTRACT
+  FIXED_TERM
+  CONSULTANT
+  APPRENTICE
+  TRAINEE
+  CONTRACT_LABOUR // engaged via contractor — CLRA applies
+}
+
+enum EmployeeStatus {
+  PRE_JOINING
+  ACTIVE
+  ON_LEAVE
+  SUSPENDED
+  NOTICE_PERIOD
+  EXITED
+}
+
+/// Effective-dated org placement. Never update in place — close the row and open a new one.
+/// This is what makes backdated transfers, retro increments and "as-on-date" reports correct.
+model EmployeeAssignment {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  employeeId    String   @db.Uuid
+  departmentId  String?  @db.Uuid
+  designationId String?  @db.Uuid
+  locationId    String?  @db.Uuid
+  managerId     String?  @db.Uuid
+  costCenter    String?
+  projectCode   String?
+  effectiveFrom DateTime @db.Date
+  effectiveTo   DateTime? @db.Date
+  reason        String?
+  createdAt     DateTime @default(now())
+  createdBy     String?  @db.Uuid
+
+  employee      Employee     @relation(fields: [employeeId], references: [id])
+  department    Department?  @relation(fields: [departmentId], references: [id])
+  designation   Designation? @relation(fields: [designationId], references: [id])
+  location      Location?    @relation(fields: [locationId], references: [id])
+
+  @@index([tenantId, employeeId, effectiveFrom])
+  @@index([tenantId, managerId])
+}
+
+model Document {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  employeeId  String?  @db.Uuid
+  category    String
+  fileName    String
+  storageKey  String
+  mimeType    String
+  sizeBytes   Int
+  checksum    String?
+  uploadedBy  String?  @db.Uuid
+  createdAt   DateTime @default(now())
+  deletedAt   DateTime?
+
+  employee    Employee? @relation(fields: [employeeId], references: [id])
+
+  @@index([tenantId, employeeId])
+}
+
+// ---------------------------------------------------------------- leave
+
+model LeaveType {
+  id             String   @id @default(uuid()) @db.Uuid
+  tenantId       String   @db.Uuid
+  code           String
+  name           String
+  unit           LeaveUnit @default(DAY)
+  accrualPolicy  Json      // { mode: "MONTHLY"|"ANNUAL"|"NONE", rate: number, ... }
+  maxCarryForward Decimal? @db.Decimal(6, 2)
+  encashable     Boolean  @default(false)
+  requiresProof  Boolean  @default(false)
+  proofAfterDays Int?
+  isPaid         Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  deletedAt      DateTime?
+
+  balances       LeaveBalance[]
+  requests       LeaveRequest[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+enum LeaveUnit {
+  DAY
+  HOUR
+}
+
+model LeaveBalance {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  employeeId  String   @db.Uuid
+  leaveTypeId String   @db.Uuid
+  periodYear  Int
+  opening     Decimal  @db.Decimal(6, 2) @default(0)
+  accrued     Decimal  @db.Decimal(6, 2) @default(0)
+  consumed    Decimal  @db.Decimal(6, 2) @default(0)
+  encashed    Decimal  @db.Decimal(6, 2) @default(0)
+  lapsed      Decimal  @db.Decimal(6, 2) @default(0)
+  updatedAt   DateTime @updatedAt
+
+  employee    Employee  @relation(fields: [employeeId], references: [id])
+  leaveType   LeaveType @relation(fields: [leaveTypeId], references: [id])
+
+  @@unique([employeeId, leaveTypeId, periodYear])
+  @@index([tenantId])
+}
+
+model LeaveRequest {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  employeeId  String   @db.Uuid
+  leaveTypeId String   @db.Uuid
+  fromDate    DateTime @db.Date
+  toDate      DateTime @db.Date
+  days        Decimal  @db.Decimal(6, 2)
+  halfDayStart Boolean @default(false)
+  halfDayEnd   Boolean @default(false)
+  reason      String?
+  status      RequestStatus @default(PENDING)
+  appliedAt   DateTime @default(now())
+  decidedAt   DateTime?
+  createdBy   String?  @db.Uuid
+  updatedAt   DateTime @updatedAt
+
+  employee    Employee  @relation("LeaveRequester", fields: [employeeId], references: [id])
+  leaveType   LeaveType @relation(fields: [leaveTypeId], references: [id])
+
+  @@index([tenantId, employeeId])
+  @@index([tenantId, status])
+}
+
+enum RequestStatus {
+  DRAFT
+  PENDING
+  APPROVED
+  REJECTED
+  CANCELLED
+  WITHDRAWN
+}
+
+/// Generic approval chain. Reused by leave today; attendance regularisation,
+/// expense and offer approvals plug into the same table via entityType.
+model ApprovalStep {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  entityType   String
+  entityId     String   @db.Uuid
+  sequence     Int
+  approverId   String   @db.Uuid
+  status       RequestStatus @default(PENDING)
+  comment      String?
+  actedAt      DateTime?
+  createdAt    DateTime @default(now())
+
+  @@index([tenantId, approverId, status])
+  @@index([entityType, entityId])
+}
+
+// ---------------------------------------------------------------- competency & certification
+
+model Certification {
+  id             String  @id @default(uuid()) @db.Uuid
+  tenantId       String  @db.Uuid
+  code           String
+  name           String
+  issuingBody    String?
+  category       CertificationCategory @default(TECHNICAL)
+  validityMonths Int?
+  /// If true, an expired certificate blocks deployment/roster assignment.
+  blocksDeployment Boolean @default(false)
+  renewalNoticeDays Int   @default(60)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  deletedAt      DateTime?
+
+  employeeCertifications EmployeeCertification[]
+
+  @@unique([tenantId, code])
+  @@index([tenantId])
+}
+
+enum CertificationCategory {
+  TECHNICAL
+  SAFETY
+  MEDICAL
+  REGULATORY   // DGCA licence, STCW, COC
+  CLIENT_SPECIFIC
+}
+
+model EmployeeCertification {
+  id              String   @id @default(uuid()) @db.Uuid
+  tenantId        String   @db.Uuid
+  employeeId      String   @db.Uuid
+  certificationId String   @db.Uuid
+  certificateNo   String?
+  issuedOn        DateTime @db.Date
+  expiresOn       DateTime? @db.Date
+  status          CertificationStatus @default(VALID)
+  documentId      String?  @db.Uuid
+  verifiedBy      String?  @db.Uuid
+  verifiedAt      DateTime?
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  employee        Employee      @relation(fields: [employeeId], references: [id])
+  certification   Certification @relation(fields: [certificationId], references: [id])
+
+  @@index([tenantId, expiresOn])
+  @@index([tenantId, employeeId])
+}
+
+enum CertificationStatus {
+  VALID
+  EXPIRING
+  EXPIRED
+  SUSPENDED
+  REVOKED
+}
+
+// ---------------------------------------------------------------- audit
+
+model AuditLog {
+  id         String   @id @default(uuid()) @db.Uuid
+  tenantId   String   @db.Uuid
+  actorId    String?  @db.Uuid
+  actorEmail String?
+  action     String   // CREATE | UPDATE | DELETE | LOGIN | EXPORT | APPROVE ...
+  entityType String
+  entityId   String?
+  before     Json?
+  after      Json?
+  ip         String?
+  userAgent  String?
+  requestId  String?
+  createdAt  DateTime @default(now())
+
+  tenant     Tenant   @relation(fields: [tenantId], references: [id])
+
+  @@index([tenantId, entityType, entityId])
+  @@index([tenantId, createdAt])
+}
+
+// ---------------------------------------------------------------- attendance
+
+/// Per-tenant tracking rules. There is deliberately no "track always" option:
+/// pings are only ever accepted against an open attendance session.
+model TrackingPolicy {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @unique @db.Uuid
+  /// Minutes between background fixes. iOS treats this as a floor, not a promise.
+  pingIntervalMinutes Int      @default(60)
+  /// Hours after which an un-punched-out session is closed and pings stop.
+  maxSessionHours     Int      @default(16)
+  /// Pings are deleted after this many days. Attendance sessions outlive them.
+  pingRetentionDays   Int      @default(90)
+  /// Block punch-in until the employee has accepted the current policy version.
+  requireConsent      Boolean  @default(true)
+  policyVersion       String   @default("1.0")
+  /// Metres of GPS error forgiven before a punch is called off-site.
+  accuracyAllowanceM  Int      @default(100)
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  tenant              Tenant   @relation(fields: [tenantId], references: [id])
+}
+
+/// Consent is versioned. Bumping policyVersion re-asks everyone, which is the
+/// point: a consent given to a 2026 policy does not cover a 2027 one.
+model TrackingConsent {
+  id            String   @id @default(uuid()) @db.Uuid
+  tenantId      String   @db.Uuid
+  employeeId    String   @db.Uuid
+  policyVersion String
+  consentedAt   DateTime @default(now())
+  revokedAt     DateTime?
+  ip            String?
+  deviceId      String?
+  userAgent     String?
+
+  employee      Employee @relation(fields: [employeeId], references: [id])
+
+  @@index([tenantId, employeeId, policyVersion])
+}
+
+/// One shift. Opens on punch-in, closes on punch-out. Pings live inside it
+/// and nowhere else, so logout really does mean tracking stops.
+model AttendanceSession {
+  id                  String   @id @default(uuid()) @db.Uuid
+  tenantId            String   @db.Uuid
+  employeeId          String   @db.Uuid
+  locationId          String?  @db.Uuid
+  projectCode         String?
+
+  punchInAt           DateTime
+  punchInLat          Decimal  @db.Decimal(10, 7)
+  punchInLng          Decimal  @db.Decimal(10, 7)
+  punchInAccuracyM    Int?
+  punchInDistanceM    Int?
+  punchInWithinFence  Boolean  @default(false)
+  punchInBorderline   Boolean  @default(false)
+
+  punchOutAt          DateTime?
+  punchOutLat         Decimal? @db.Decimal(10, 7)
+  punchOutLng         Decimal? @db.Decimal(10, 7)
+  punchOutAccuracyM   Int?
+  punchOutDistanceM   Int?
+  punchOutWithinFence Boolean?
+
+  status              SessionStatus @default(OPEN)
+  source              PunchSource   @default(MOBILE_APP)
+  deviceId            String?
+  appVersion          String?
+  /// Set when a punch needs a human decision: off-site, borderline, or auto-closed.
+  reviewStatus        ReviewStatus  @default(NONE)
+  reviewedBy          String?  @db.Uuid
+  reviewedAt          DateTime?
+  reviewNote          String?
+
+  workedMinutes       Int?
+  createdAt           DateTime @default(now())
+  updatedAt           DateTime @updatedAt
+
+  employee            Employee @relation(fields: [employeeId], references: [id])
+  pings               LocationPing[]
+
+  @@index([tenantId, employeeId, punchInAt])
+  @@index([tenantId, status])
+  @@index([tenantId, reviewStatus])
+}
+
+enum SessionStatus {
+  OPEN
+  CLOSED
+  /// Ran past maxSessionHours with no punch-out. Pings stop immediately.
+  AUTO_CLOSED
+}
+
+enum PunchSource {
+  MOBILE_APP
+  WEB
+  KIOSK
+  BIOMETRIC
+  MANUAL_HR
+}
+
+enum ReviewStatus {
+  NONE
+  PENDING
+  APPROVED
+  REJECTED
+}
+
+/// A background fix. Purged by the retention job; the session it belongs to
+/// is kept, because attendance is a payroll record and location is not.
+model LocationPing {
+  id           String   @id @default(uuid()) @db.Uuid
+  tenantId     String   @db.Uuid
+  sessionId    String   @db.Uuid
+  employeeId   String   @db.Uuid
+
+  capturedAt   DateTime
+  receivedAt   DateTime @default(now())
+  latitude     Decimal  @db.Decimal(10, 7)
+  longitude    Decimal  @db.Decimal(10, 7)
+  accuracyM    Int?
+  speedMps     Decimal? @db.Decimal(6, 2)
+  batteryPct   Int?
+  mocked       Boolean  @default(false)
+  withinFence  Boolean?
+  distanceM    Int?
+  /// True when the fix sat in the device queue and was uploaded later.
+  deferred     Boolean  @default(false)
+
+  session      AttendanceSession @relation(fields: [sessionId], references: [id], onDelete: Cascade)
+
+  /// Replay safety: the same captured moment can only land once per session.
+  @@unique([sessionId, capturedAt])
+  @@index([tenantId, employeeId, capturedAt])
+  @@index([tenantId, capturedAt])
+}
