@@ -19,6 +19,7 @@ and writes an audit row. There are no mock responses or hardcoded fixtures.
 | Leave | Balances, overlap checks, approval chain, transactional deduction |
 | Certification | Expiry tracking, renewal windows, deployment gating |
 | Attendance | Geo-tagged punches, geofencing, consent, retention |
+| Staffing | Client mastersheet in the system: required / selected / YTJ / active per site, Excel import with dry run — see [docs/STAFFING.md](docs/STAFFING.md) |
 | Deployment | Daily site-wise headcount frozen at 12:30, week-off roster, site-lead marks — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
 | Database | Supabase Postgres 17, Mumbai, 25 tables, API exposure closed |
 | API docs | OpenAPI at `/api/docs` |
@@ -101,7 +102,7 @@ apps/api                   NestJS modular monolith
   prisma/seed.ts           Permissions, roles, org, leave, certifications, geofences
   prisma/rls/              Tenant-isolation RLS, prepared but not wired
   src/common/prisma        Tenant isolation — read this first
-  src/modules              auth, employees, leave, certifications, attendance, deployment, audit, health
+  src/modules              auth, employees, leave, certifications, attendance, deployment, staffing, audit, health
 apps/web                   Next.js App Router console
 apps/mobile/lib            Background location for the field app
 docs/                      Architecture, security, Supabase, tracking, gaps, roadmap

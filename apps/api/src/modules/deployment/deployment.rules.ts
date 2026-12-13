@@ -24,7 +24,12 @@ export interface DayInputs {
   /** Punched in on this date before the cutoff. */
   punched: boolean;
   /** Site lead's mark, if any. */
-  mark?: 'ABSENT' | 'HALF_DAY' | null;
+  mark?: 'PRESENT' | 'ABSENT' | 'HALF_DAY' | null;
+  /**
+   * The tenant lets site leads vouch for presence. Then a lead's present or
+   * half-day mark counts as much as a punch does.
+   */
+  leadVouches?: boolean;
   /** An approved leave request covers this date. */
   onLeave: boolean;
   /** Rostered week-off on this date. */
@@ -38,20 +43,21 @@ export interface DayResolution {
 }
 
 /**
- * First matching rule wins:
- *  1. punched + half-day mark  -> HALF_DAY
- *  2. punched                  -> PRESENT (a punch on a week-off earns comp-off)
+ * First matching rule wins ("on site" = punched, or vouched for by the lead
+ * when the tenant allows it):
+ *  1. on site + half-day mark  -> HALF_DAY
+ *  2. on site                  -> PRESENT (on a week-off, earns comp-off)
  *  3. approved leave           -> LEAVE
  *  4. rostered week-off        -> WEEK_OFF
  *  5. absent mark              -> ABSENT
  *  6. anything else            -> NOT_REPORTED
  *
- * A half-day mark without a punch does not make anyone present: presence
- * needs proof, and a site lead cannot supply it. It stays NOT_REPORTED so
- * the gap is visible and HR decides.
+ * Where leads do not vouch, a present or half-day mark without a punch
+ * makes no one present: it stays NOT_REPORTED so the gap is visible.
  */
 export function resolveDay(input: DayInputs): DayResolution {
-  if (input.punched) {
+  const vouched = !!input.leadVouches && (input.mark === 'PRESENT' || input.mark === 'HALF_DAY');
+  if (input.punched || vouched) {
     if (input.mark === 'HALF_DAY') return { status: 'HALF_DAY', workedOnWeekOff: false };
     return { status: 'PRESENT', workedOnWeekOff: input.weekOff };
   }

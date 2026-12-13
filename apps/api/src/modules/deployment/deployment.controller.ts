@@ -4,7 +4,7 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { DeploymentService } from './deployment.service';
 import {
-  AddLeadDto, CorrectDayDto, DefaultWeekOffDto, MarkDayDto, SaveWeekOffsDto, SetPolicyDto, SetRequirementDto,
+  AddLeadDto, BulkMarkDto, CorrectDayDto, DefaultWeekOffDto, MarkDayDto, SaveWeekOffsDto, SetPolicyDto, SetRequirementDto,
 } from './deployment.dto';
 import { Audit, AuthUser, CurrentUser, RequirePermissions } from '../../common/decorators';
 
@@ -58,6 +58,13 @@ export class DeploymentController {
   @ApiOperation({ summary: 'Site lead marks someone absent or half-day, before the cutoff' })
   mark(@CurrentUser() user: AuthUser, @Body() dto: MarkDayDto) {
     return this.deployment.mark(user, dto);
+  }
+
+  @Post('marks/all-present')
+  @Audit('DayMark', 'MARK_ALL_PRESENT')
+  @ApiOperation({ summary: 'Site lead marks everyone still unreported at a site as present' })
+  markAllPresent(@CurrentUser() user: AuthUser, @Body() dto: BulkMarkDto) {
+    return this.deployment.markAllPresent(user, dto);
   }
 
   @Get('week-offs')

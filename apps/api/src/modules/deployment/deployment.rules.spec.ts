@@ -42,6 +42,16 @@ describe('resolveDay', () => {
     expect(resolveDay({ ...base, mark: 'ABSENT' }).status).toBe('ABSENT');
   });
 
+  it('a lead can vouch for presence when the tenant allows it', () => {
+    expect(resolveDay({ ...base, mark: 'PRESENT', leadVouches: true }).status).toBe('PRESENT');
+    expect(resolveDay({ ...base, mark: 'HALF_DAY', leadVouches: true }).status).toBe('HALF_DAY');
+    expect(resolveDay({ ...base, mark: 'PRESENT', leadVouches: true, weekOff: true })).toEqual({
+      status: 'PRESENT',
+      workedOnWeekOff: true,
+    });
+    expect(resolveDay({ ...base, mark: 'PRESENT', leadVouches: false }).status).toBe('NOT_REPORTED');
+  });
+
   it('nothing at all is not reported', () => {
     expect(resolveDay(base).status).toBe('NOT_REPORTED');
   });

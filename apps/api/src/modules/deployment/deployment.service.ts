@@ -29,10 +29,16 @@ import {
 } from './deployment.rules';
 import { SelfieStorageService } from '../../common/storage/selfie-storage.service';
 import {
-  AddLeadDto, CorrectDayDto, DefaultWeekOffDto, MarkDayDto, SaveWeekOffsDto, SetPolicyDto, SetRequirementDto,
+  AddLeadDto, BulkMarkDto, CorrectDayDto, DefaultWeekOffDto, MarkDayDto, SaveWeekOffsDto, SetPolicyDto, SetRequirementDto,
 } from './deployment.dto';
 
-const DEFAULT_POLICY = { cutoffTime: '12:30', timezone: 'Asia/Kolkata', abscondStreakDays: 3, selfieRequired: false };
+const DEFAULT_POLICY = {
+  cutoffTime: '12:30',
+  timezone: 'Asia/Kolkata',
+  abscondStreakDays: 3,
+  selfieRequired: false,
+  leadMarksPresence: true,
+};
 type Policy = typeof DEFAULT_POLICY;
 
 /** One person's line for one day. */
@@ -96,6 +102,7 @@ export class DeploymentService {
           timezone: stored.timezone,
           abscondStreakDays: stored.abscondStreakDays,
           selfieRequired: stored.selfieRequired,
+          leadMarksPresence: stored.leadMarksPresence,
         }
       : DEFAULT_POLICY;
   }
@@ -219,6 +226,7 @@ export class DeploymentService {
       const r = resolveDay({
         punched: punch !== null,
         mark: mark?.mark ?? null,
+        leadVouches: policy.leadMarksPresence,
         onLeave: onLeave.has(employee.id),
         weekOff: isWeekOff({
           date,
@@ -507,6 +515,9 @@ export class DeploymentService {
     if (new Date() >= cutoff || (await this.isFrozen(db, dto.date))) {
       throw new ForbiddenException(`This day was frozen at ${policy.cutoffTime}. Ask HR to correct it.`);
     }
+    if (dto.mark === 'PRESENT' && !policy.leadMarksPresence) {
+      throw new ForbiddenException('Presence comes from punch-in at this company; leads cannot mark it.');
+    }
     if (dto.mark === 'ABSENT' && !dto.reason?.trim()) {
       throw new BadRequestException('Give a reason when marking someone absent.');
     }
@@ -529,6 +540,38 @@ export class DeploymentService {
       },
       update: { mark: dto.mark, reason: dto.reason, markedBy: user.userId, locationId },
     });
+  }
+
+  /**
+   * Marks everyone at a site who has no status yet as present. Leaves alone
+   * anyone already present, on leave, on week-off or marked by the lead.
+   */
+  async markAllPresent(user: AuthUser, dto: BulkMarkDto) {
+    const db = this.prisma.forTenant(user.tenantId);
+    const policy = await this.policy(db);
+    if (!policy.leadMarksPresence) {
+      throw new ForbiddenException('Presence comes from punch-in at this company; leads cannot mark it.');
+    }
+    const scope = await this.scope(db, user, dto.date);
+    this.assertInScope(scope, dto.locationId);
+    const cutoff = zonedInstant(dto.date, policy.cutoffTime, policy.timezone);
+    if (new Date() >= cutoff || (await this.isFrozen(db, dto.date))) {
+      throw new ForbiddenException(`This day was frozen at ${policy.cutoffTime}. Ask HR to correct it.`);
+    }
+    const people = await this.computeDay(db, policy, dto.date, [dto.locationId]);
+    const todo = people.filter((p) => p.status === 'NOT_REPORTED');
+    await db.dayMark.createMany({
+      data: todo.map((p) => ({
+        tenantId: user.tenantId,
+        employeeId: p.employeeId,
+        locationId: dto.locationId,
+        date: dbDate(dto.date),
+        mark: 'PRESENT' as const,
+        markedBy: user.userId,
+      })),
+      skipDuplicates: true,
+    });
+    return { marked: todo.length };
   }
 
   /**
@@ -791,6 +834,7 @@ export class DeploymentService {
       ...(dto.cutoffTime !== undefined ? { cutoffTime: dto.cutoffTime } : {}),
       ...(dto.abscondStreakDays !== undefined ? { abscondStreakDays: dto.abscondStreakDays } : {}),
       ...(dto.selfieRequired !== undefined ? { selfieRequired: dto.selfieRequired } : {}),
+      ...(dto.leadMarksPresence !== undefined ? { leadMarksPresence: dto.leadMarksPresence } : {}),
     };
     if (dto.selfieRequired && !this.selfies.enabled) {
       throw new BadRequestException('Selfie storage is not set up on the server yet (SUPABASE_URL and key).');

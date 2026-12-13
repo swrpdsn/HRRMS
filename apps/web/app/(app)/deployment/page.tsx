@@ -243,8 +243,17 @@ function SitePanel({ siteId, date, canCorrect }: { siteId: string; date: string;
     qc.invalidateQueries({ queryKey: ['deployment-day', date] });
   };
 
+  const allPresent = useMutation({
+    mutationFn: () =>
+      api<{ marked: number }>('/deployment/marks/all-present', {
+        method: 'POST',
+        body: JSON.stringify({ locationId: siteId, date, mark: 'PRESENT' }),
+      }),
+    onSuccess: refresh,
+  });
+
   const mark = useMutation({
-    mutationFn: (v: { employeeId: string; mark: 'ABSENT' | 'HALF_DAY' | 'CLEAR'; reason?: string }) =>
+    mutationFn: (v: { employeeId: string; mark: 'PRESENT' | 'ABSENT' | 'HALF_DAY' | 'CLEAR'; reason?: string }) =>
       api('/deployment/marks', { method: 'POST', body: JSON.stringify({ ...v, date }) }),
     onSuccess: refresh,
   });
@@ -258,13 +267,24 @@ function SitePanel({ siteId, date, canCorrect }: { siteId: string; date: string;
     onSuccess: refresh,
   });
 
-  const err = (mark.error ?? correct.error) as ApiError | null;
+  const err = (mark.error ?? correct.error ?? allPresent.error) as ApiError | null;
   const frozen = detail.data?.mode === 'FROZEN';
 
   return (
     <Panel
       title={detail.data ? `${detail.data.site.name} — ${date}` : 'Site'}
-      action={detail.data ? <Tag tone="neutral">{detail.data.people.length} people</Tag> : null}
+      action={
+        detail.data ? (
+          <span className="flex items-center gap-2">
+            {detail.data.mode === 'LIVE' && detail.data.people.some((p) => p.status === 'NOT_REPORTED') ? (
+              <Button disabled={allPresent.isPending} onClick={() => allPresent.mutate()}>
+                Mark the rest present
+              </Button>
+            ) : null}
+            <Tag tone="neutral">{detail.data.people.length} people</Tag>
+          </span>
+        ) : null
+      }
     >
       {err ? (
         <div className="px-4 pt-3">
@@ -302,6 +322,13 @@ function SitePanel({ siteId, date, canCorrect }: { siteId: string; date: string;
               <span className="text-xs text-muted">{p.note ?? p.markReason ?? ''}</span>
               {!frozen && p.status !== 'PRESENT' && p.status !== 'LEAVE' && p.status !== 'WEEK_OFF' ? (
                 <span className="flex justify-end gap-2">
+                  <Button
+                    variant="quiet"
+                    disabled={mark.isPending}
+                    onClick={() => mark.mutate({ employeeId: p.employeeId, mark: 'PRESENT' })}
+                  >
+                    Present
+                  </Button>
                   {p.status !== 'ABSENT' ? (
                     <Button
                       variant="quiet"

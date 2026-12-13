@@ -26,9 +26,9 @@ export class MarkDayDto {
   @ApiProperty({ example: '2026-12-13' }) @Matches(DATE)
   date!: string;
 
-  @ApiProperty({ enum: ['ABSENT', 'HALF_DAY', 'CLEAR'], description: 'CLEAR removes an earlier mark' })
-  @IsIn(['ABSENT', 'HALF_DAY', 'CLEAR'])
-  mark!: 'ABSENT' | 'HALF_DAY' | 'CLEAR';
+  @ApiProperty({ enum: ['PRESENT', 'ABSENT', 'HALF_DAY', 'CLEAR'], description: 'CLEAR removes an earlier mark' })
+  @IsIn(['PRESENT', 'ABSENT', 'HALF_DAY', 'CLEAR'])
+  mark!: 'PRESENT' | 'ABSENT' | 'HALF_DAY' | 'CLEAR';
 
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(300)
   reason?: string;
@@ -106,4 +106,19 @@ export class SetPolicyDto {
 
   @ApiPropertyOptional({ description: 'Punch-in must carry a selfie' }) @IsOptional() @IsBoolean()
   selfieRequired?: boolean;
+
+  @ApiPropertyOptional({ description: 'Site leads may mark people present' }) @IsOptional() @IsBoolean()
+  leadMarksPresence?: boolean;
+}
+
+export class BulkMarkDto {
+  @ApiProperty() @IsUUID()
+  locationId!: string;
+
+  @ApiProperty({ example: '2026-12-13' }) @Matches(DATE)
+  date!: string;
+
+  @ApiProperty({ enum: ['PRESENT'], description: 'Marks everyone at the site with no status yet' })
+  @IsIn(['PRESENT'])
+  mark!: 'PRESENT';
 }

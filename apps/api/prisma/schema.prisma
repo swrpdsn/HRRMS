@@ -200,6 +200,10 @@ model Location {
   latitude    Decimal? @db.Decimal(10, 7)
   longitude   Decimal? @db.Decimal(10, 7)
   geofenceRadiusM Int?
+  /// Client site name as the client uses it, e.g. "Pacific Mall, Tagore Garden".
+  mallName    String?
+  /// Running remark shown on the staffing dashboard.
+  statusNote  String?
   createdAt   DateTime @default(now())
   updatedAt   DateTime @updatedAt
   deletedAt   DateTime?
@@ -275,6 +279,14 @@ model Employee {
   personalEmail  String?
   workEmail      String?
   mobile         String?
+  altMobile      String?
+  emergencyContact String?
+  /// Monthly gross in whole rupees, as quoted to the candidate.
+  monthlyCtc     Int?
+  kycStatus      String?
+  exitReason     String?
+  /// Left without notice. Kept apart from exitReason so it can be counted.
+  absconded      Boolean  @default(false)
 
   dateOfJoining  DateTime  @db.Date
   dateOfLeaving  DateTime? @db.Date
@@ -738,6 +750,9 @@ model DeploymentPolicy {
   abscondStreakDays  Int      @default(3)
   /// Punch-in must carry a selfie, stored in Supabase Storage.
   selfieRequired     Boolean  @default(false)
+  /// Site leads may mark people present. On by default: most sites run on the
+  /// lead's daily update. Turn off once everyone punches in.
+  leadMarksPresence  Boolean  @default(true)
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -815,6 +830,7 @@ model WeekOff {
 }
 
 enum DayMarkType {
+  PRESENT
   ABSENT
   HALF_DAY
 }
