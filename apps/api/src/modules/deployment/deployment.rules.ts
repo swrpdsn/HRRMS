@@ -154,6 +154,45 @@ export function fromDbDate(d: Date): string {
   return d.toISOString().slice(0, 10);
 }
 
+// ---------------------------------------------------------------- weeks
+
+/** 0 = Monday ... 6 = Sunday. */
+export function weekdayIndex(date: string): number {
+  return (new Date(`${assertDate(date)}T00:00:00Z`).getUTCDay() + 6) % 7;
+}
+
+export const WEEKDAY_NAMES = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
+
+export function isWeekend(date: string): boolean {
+  return weekdayIndex(date) >= 5;
+}
+
+/**
+ * How many must be on site on a date. At a full-house site that is everyone
+ * deployed on Saturday and Sunday; otherwise the site's daily minimum.
+ */
+export function requiredOnSite(date: string, deployed: number, minOnSite: number, weekendFullHouse: boolean): number {
+  return weekendFullHouse && isWeekend(date) ? deployed : minOnSite;
+}
+
+/**
+ * Is this person off on this date? Once a site lead has set the week's
+ * roster, only the roster counts. Until then the person's usual week-off day
+ * applies, except on a full-house weekend.
+ */
+export function isWeekOff(input: {
+  date: string;
+  rosterSet: boolean;
+  rostered: boolean;
+  defaultDay: number | null;
+  weekendFullHouse: boolean;
+}): boolean {
+  if (input.rosterSet) return input.rostered;
+  if (input.defaultDay === null) return false;
+  if (input.weekendFullHouse && isWeekend(input.date)) return false;
+  return input.defaultDay === weekdayIndex(input.date);
+}
+
 // ---------------------------------------------------------------- roster
 
 /**
@@ -164,13 +203,15 @@ export function rosterShortfalls(
   dates: string[],
   deployed: number,
   minOnSite: number,
+  weekendFullHouse: boolean,
   offByDate: Map<string, number>,
 ): Array<{ date: string; onSite: number; minOnSite: number }> {
-  if (minOnSite <= 0) return [];
   const short: Array<{ date: string; onSite: number; minOnSite: number }> = [];
   for (const date of dates) {
+    const need = requiredOnSite(date, deployed, minOnSite, weekendFullHouse);
+    if (need <= 0) continue;
     const available = deployed - (offByDate.get(date) ?? 0);
-    if (available < minOnSite) short.push({ date, onSite: available, minOnSite });
+    if (available < need) short.push({ date, onSite: available, minOnSite: need });
   }
   return short;
 }

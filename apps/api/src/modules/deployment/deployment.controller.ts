@@ -4,7 +4,7 @@ import {
 import { ApiBearerAuth, ApiOperation, ApiQuery, ApiTags } from '@nestjs/swagger';
 import { DeploymentService } from './deployment.service';
 import {
-  AddLeadDto, CorrectDayDto, MarkDayDto, SaveWeekOffsDto, SetRequirementDto,
+  AddLeadDto, CorrectDayDto, DefaultWeekOffDto, MarkDayDto, SaveWeekOffsDto, SetPolicyDto, SetRequirementDto,
 } from './deployment.dto';
 import { Audit, AuthUser, CurrentUser, RequirePermissions } from '../../common/decorators';
 
@@ -76,6 +76,25 @@ export class DeploymentController {
   @ApiOperation({ summary: 'Replace a site\'s week-off roster for one week' })
   saveWeekOffs(@CurrentUser() user: AuthUser, @Body() dto: SaveWeekOffsDto) {
     return this.deployment.saveWeekOffs(user, dto);
+  }
+
+  @Put('employees/:employeeId/default-week-off')
+  @Audit('Employee', 'DEFAULT_WEEK_OFF')
+  @ApiOperation({ summary: "A person's usual week-off day, used until the lead sets a week's roster" })
+  setDefaultWeekOff(
+    @CurrentUser() user: AuthUser,
+    @Param('employeeId', ParseUUIDPipe) employeeId: string,
+    @Body() dto: DefaultWeekOffDto,
+  ) {
+    return this.deployment.setDefaultWeekOff(user, employeeId, dto);
+  }
+
+  @Put('policy')
+  @RequirePermissions('deployment.manage')
+  @Audit('DeploymentPolicy', 'SET')
+  @ApiOperation({ summary: 'Cutoff time, abscond streak, selfie requirement' })
+  setPolicy(@CurrentUser() user: AuthUser, @Body() dto: SetPolicyDto) {
+    return this.deployment.setPolicy(user, dto);
   }
 
   @Post('freeze')

@@ -6,6 +6,7 @@ import {
 } from '@nestjs/common';
 import { Prisma, SessionStatus, ReviewStatus } from '@prisma/client';
 import { PrismaService } from '../../common/prisma/prisma.service';
+import { SelfieStorageService } from '../../common/storage/selfie-storage.service';
 import { evaluateFence, rejectReason } from './geo.util';
 import { PunchInDto, PunchOutDto, PingBatchDto } from './attendance.dto';
 
@@ -20,7 +21,10 @@ const DEFAULT_POLICY = {
 
 @Injectable()
 export class AttendanceService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly selfies: SelfieStorageService,
+  ) {}
 
   private async policy(tenantId: string) {
     const db = this.prisma.forTenant(tenantId);
@@ -95,6 +99,33 @@ export class AttendanceService {
       throw new BadRequestException('That location reading could not be used. Try again outdoors.');
     }
 
+    const deployment = await db.deploymentPolicy.findFirst({ select: { selfieRequired: true } });
+    if (deployment?.selfieRequired && !dto.selfie) {
+      throw new BadRequestException('SELFIE_REQUIRED');
+    }
+    // Stored before the punch is written, so a punch never exists without the
+    // selfie it needed. If the punch is then refused, the file is removed.
+    const selfiePath = dto.selfie
+      ? await this.selfies.upload(tenantId, employeeId, capturedAt, dto.selfie)
+      : null;
+
+    try {
+      return await this.writePunchIn(db, tenantId, employeeId, dto, policy, capturedAt, selfiePath);
+    } catch (e) {
+      if (selfiePath) await this.selfies.remove(selfiePath);
+      throw e;
+    }
+  }
+
+  private writePunchIn(
+    db: ReturnType<PrismaService['forTenant']>,
+    tenantId: string,
+    employeeId: string,
+    dto: PunchInDto,
+    policy: Awaited<ReturnType<AttendanceService['policy']>>,
+    capturedAt: Date,
+    selfiePath: string | null,
+  ) {
     return db.$transaction(async (tx) => {
       const employee = await tx.employee.findFirst({
         where: { id: employeeId, deletedAt: null },
@@ -156,6 +187,7 @@ export class AttendanceService {
           punchInDistanceM: verdict.distanceM,
           punchInWithinFence: verdict.within,
           punchInBorderline: verdict.borderline,
+          punchInSelfiePath: selfiePath,
           status: SessionStatus.OPEN,
           source: dto.source ?? 'MOBILE_APP',
           deviceId: dto.deviceId,

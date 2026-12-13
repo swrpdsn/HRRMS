@@ -1,6 +1,9 @@
 import {
   absenceStreak,
   addDays,
+  isWeekOff,
+  requiredOnSite,
+  weekdayIndex,
   countStatuses,
   localDate,
   onSite,
@@ -72,13 +75,48 @@ describe('dates', () => {
 describe('rosterShortfalls', () => {
   it('flags days below the minimum on site', () => {
     const off = new Map([['2026-12-14', 4], ['2026-12-15', 1]]);
-    expect(rosterShortfalls(['2026-12-14', '2026-12-15'], 10, 7, off)).toEqual([
+    expect(rosterShortfalls(['2026-12-14', '2026-12-15'], 10, 7, false, off)).toEqual([
       { date: '2026-12-14', onSite: 6, minOnSite: 7 },
     ]);
   });
 
-  it('no minimum, no check', () => {
-    expect(rosterShortfalls(['2026-12-14'], 1, 0, new Map([['2026-12-14', 1]]))).toEqual([]);
+  it('no minimum, no check on weekdays', () => {
+    expect(rosterShortfalls(['2026-12-14'], 1, 0, true, new Map([['2026-12-14', 1]]))).toEqual([]);
+  });
+
+  it('a full-house weekend refuses any week-off', () => {
+    const off = new Map([['2026-12-19', 1]]); // Saturday
+    expect(rosterShortfalls(['2026-12-19'], 10, 3, true, off)).toEqual([
+      { date: '2026-12-19', onSite: 9, minOnSite: 10 },
+    ]);
+    expect(rosterShortfalls(['2026-12-19'], 10, 3, false, off)).toEqual([]);
+  });
+});
+
+describe('weekends and week-offs', () => {
+  it('weekday index runs Monday to Sunday', () => {
+    expect(weekdayIndex('2026-12-14')).toBe(0);
+    expect(weekdayIndex('2026-12-20')).toBe(6);
+  });
+
+  it('weekend minimum is everyone at a full-house site', () => {
+    expect(requiredOnSite('2026-12-19', 10, 3, true)).toBe(10);
+    expect(requiredOnSite('2026-12-17', 10, 3, true)).toBe(3);
+    expect(requiredOnSite('2026-12-19', 10, 3, false)).toBe(3);
+  });
+
+  it('usual week-off day applies until the roster is set', () => {
+    const base = { rostered: false, defaultDay: 2, weekendFullHouse: true };
+    expect(isWeekOff({ ...base, date: '2026-12-16', rosterSet: false })).toBe(true); // Wednesday
+    expect(isWeekOff({ ...base, date: '2026-12-17', rosterSet: false })).toBe(false);
+    expect(isWeekOff({ ...base, date: '2026-12-16', rosterSet: true })).toBe(false);
+    expect(isWeekOff({ ...base, date: '2026-12-17', rosterSet: true, rostered: true })).toBe(true);
+  });
+
+  it('a usual Sunday off does not apply at a full-house site', () => {
+    const input = { date: '2026-12-20', rosterSet: false, rostered: false, defaultDay: 6 };
+    expect(isWeekOff({ ...input, weekendFullHouse: true })).toBe(false);
+    expect(isWeekOff({ ...input, weekendFullHouse: false })).toBe(true);
   });
 });
 

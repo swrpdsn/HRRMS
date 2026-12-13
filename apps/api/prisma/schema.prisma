@@ -310,6 +310,8 @@ model Employee {
   documents      Document[]
   attendanceSessions AttendanceSession[]
   trackingConsents   TrackingConsent[]
+  /// Usual week-off: 0 = Monday ... 6 = Sunday. Fills the roster when a site lead has not set the week.
+  defaultWeekOffDay  Int?
   weekOffs           WeekOff[]
   dayMarks           DayMark[]
   daySnapshots       DaySnapshot[]
@@ -636,6 +638,8 @@ model AttendanceSession {
   punchInDistanceM    Int?
   punchInWithinFence  Boolean  @default(false)
   punchInBorderline   Boolean  @default(false)
+  /// Object path of the punch-in selfie in the private selfie bucket.
+  punchInSelfiePath   String?
 
   punchOutAt          DateTime?
   punchOutLat         Decimal? @db.Decimal(10, 7)
@@ -732,6 +736,8 @@ model DeploymentPolicy {
   timezone           String   @default("Asia/Kolkata")
   /// Consecutive absent / unreported days before someone is flagged as a possible abscond.
   abscondStreakDays  Int      @default(3)
+  /// Punch-in must carry a selfie, stored in Supabase Storage.
+  selfieRequired     Boolean  @default(false)
   createdAt          DateTime @default(now())
   updatedAt          DateTime @updatedAt
 
@@ -747,6 +753,8 @@ model SiteRequirement {
   requiredHeadcount Int
   /// Fewest people who must be on site on any one day. Week-off rosters below this are refused.
   minOnSite         Int       @default(0)
+  /// Saturday and Sunday need everyone: no week-offs, and anyone not on site counts as short.
+  weekendFullHouse  Boolean   @default(true)
   effectiveFrom     DateTime  @db.Date
   effectiveTo       DateTime? @db.Date
   createdAt         DateTime  @default(now())
@@ -773,6 +781,21 @@ model SiteLead {
 
   @@index([tenantId, employeeId])
   @@index([tenantId, locationId])
+}
+
+/// A site's week-off roster for one week has been set by its lead. Once it
+/// has, only WeekOff rows count for that week; until then each person's
+/// default week-off day applies.
+model RosterWeek {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  locationId  String   @db.Uuid
+  weekStart   DateTime @db.Date
+  submittedBy String?  @db.Uuid
+  submittedAt DateTime @default(now())
+
+  @@unique([locationId, weekStart])
+  @@index([tenantId, weekStart])
 }
 
 /// One rostered week-off for one person on one date.

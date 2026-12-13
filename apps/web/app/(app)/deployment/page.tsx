@@ -17,6 +17,8 @@ interface SiteDay {
   city: string | null;
   requiredHeadcount: number | null;
   minOnSite: number | null;
+  weekendFullHouse: boolean;
+  neededOnSiteToday: number | null;
   leads: Array<{ employeeId: string; name: string }>;
   counts: Counts;
   onSite: number;
@@ -42,6 +44,7 @@ interface PersonDay {
   status: Status;
   workedOnWeekOff: boolean;
   punchInAt: string | null;
+  selfieUrl?: string | null;
   markReason: string | null;
   note: string | null;
 }
@@ -202,7 +205,7 @@ export default function DeploymentPage() {
                       {s.city ? <span className="ml-2 text-xs text-muted">{s.city}</span> : null}
                       {s.belowMinimum ? (
                         <span className="ml-2">
-                          <Tag tone="stop">Below min {s.minOnSite}</Tag>
+                          <Tag tone="stop">Below min {s.neededOnSiteToday}</Tag>
                         </span>
                       ) : null}
                     </td>
@@ -279,7 +282,15 @@ function SitePanel({ siteId, date, canCorrect }: { siteId: string; date: string;
               key={p.employeeId}
               className="grid grid-cols-1 items-center gap-x-4 gap-y-1 px-4 py-2.5 text-sm sm:grid-cols-[minmax(12rem,1.2fr)_4.5rem_8.5rem_minmax(6rem,1fr)_auto]"
             >
-              <span>
+              <span className="flex items-center gap-2">
+                {p.selfieUrl ? (
+                  <a href={p.selfieUrl} target="_blank" rel="noreferrer" title="Punch-in selfie">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img src={p.selfieUrl} alt={`${p.name} punch-in selfie`} className="h-8 w-8 rounded object-cover" />
+                  </a>
+                ) : (
+                  <span className="h-8 w-8 rounded bg-ground" aria-hidden />
+                )}
                 <span className="font-medium">{p.name}</span>
                 <span className="data ml-2 text-xs text-muted">{p.employeeCode}</span>
               </span>

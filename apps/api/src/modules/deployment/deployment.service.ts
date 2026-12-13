@@ -15,7 +15,11 @@ import {
   dbDate,
   DayStatusKey,
   fromDbDate,
+  isWeekOff,
   localDate,
+  requiredOnSite,
+  WEEKDAY_NAMES,
+  weekdayIndex,
   onSite,
   resolveDay,
   rosterShortfalls,
@@ -23,9 +27,12 @@ import {
   weekStart as mondayOf,
   zonedInstant,
 } from './deployment.rules';
-import { AddLeadDto, CorrectDayDto, MarkDayDto, SaveWeekOffsDto, SetRequirementDto } from './deployment.dto';
+import { SelfieStorageService } from '../../common/storage/selfie-storage.service';
+import {
+  AddLeadDto, CorrectDayDto, DefaultWeekOffDto, MarkDayDto, SaveWeekOffsDto, SetPolicyDto, SetRequirementDto,
+} from './deployment.dto';
 
-const DEFAULT_POLICY = { cutoffTime: '12:30', timezone: 'Asia/Kolkata', abscondStreakDays: 3 };
+const DEFAULT_POLICY = { cutoffTime: '12:30', timezone: 'Asia/Kolkata', abscondStreakDays: 3, selfieRequired: false };
 type Policy = typeof DEFAULT_POLICY;
 
 /** One person's line for one day. */
@@ -37,6 +44,8 @@ export interface PersonDay {
   status: DayStatusKey;
   workedOnWeekOff: boolean;
   punchInAt: string | null;
+  /** Storage path of the punch-in selfie; turned into a signed URL for viewers. */
+  selfiePath?: string | null;
   markReason: string | null;
   note: string | null;
 }
@@ -48,6 +57,9 @@ interface SiteDay {
   city: string | null;
   requiredHeadcount: number | null;
   minOnSite: number | null;
+  weekendFullHouse: boolean;
+  /** Minimum on site for this date: everyone on a full-house weekend, else minOnSite. */
+  neededOnSiteToday: number | null;
   leads: Array<{ employeeId: string; name: string }>;
   counts: StatusCounts;
   onSite: number;
@@ -69,14 +81,22 @@ const effectiveOn = (d: Date) => ({
 
 @Injectable()
 export class DeploymentService {
-  constructor(private readonly prisma: PrismaService) {}
+  constructor(
+    private readonly prisma: PrismaService,
+    private readonly selfies: SelfieStorageService,
+  ) {}
 
   // ------------------------------------------------------------ policy & scope
 
   private async policy(db: TenantClient): Promise<Policy> {
     const stored = await db.deploymentPolicy.findFirst({});
     return stored
-      ? { cutoffTime: stored.cutoffTime, timezone: stored.timezone, abscondStreakDays: stored.abscondStreakDays }
+      ? {
+          cutoffTime: stored.cutoffTime,
+          timezone: stored.timezone,
+          abscondStreakDays: stored.abscondStreakDays,
+          selfieRequired: stored.selfieRequired,
+        }
       : DEFAULT_POLICY;
   }
 
@@ -137,7 +157,9 @@ export class DeploymentService {
       orderBy: { effectiveFrom: 'desc' },
       select: {
         locationId: true,
-        employee: { select: { id: true, employeeCode: true, firstName: true, lastName: true } },
+        employee: {
+          select: { id: true, employeeCode: true, firstName: true, lastName: true, defaultWeekOffDay: true },
+        },
       },
     });
     // Overlapping assignments: the most recent one wins.
@@ -164,7 +186,7 @@ export class DeploymentService {
       db.attendanceSession.findMany({
         where: { employeeId: { in: ids }, punchInAt: { gte: dayStart, lt: cutoff } },
         orderBy: { punchInAt: 'asc' },
-        select: { employeeId: true, punchInAt: true },
+        select: { employeeId: true, punchInAt: true, punchInSelfiePath: true },
       }),
       db.leaveRequest.findMany({
         where: {
@@ -182,20 +204,29 @@ export class DeploymentService {
       }),
     ]);
 
-    const firstPunch = new Map<string, Date>();
-    for (const s of sessions) if (!firstPunch.has(s.employeeId)) firstPunch.set(s.employeeId, s.punchInAt);
+    const firstPunch = new Map<string, (typeof sessions)[number]>();
+    for (const s of sessions) if (!firstPunch.has(s.employeeId)) firstPunch.set(s.employeeId, s);
     const onLeave = new Set(leaves.map((l) => l.employeeId));
-    const offToday = new Set(weekOffs.map((w) => w.employeeId));
+    const rostered = new Set(weekOffs.map((w) => w.employeeId));
     const markOf = new Map(marks.map((m) => [m.employeeId, m]));
+    const rules = await this.weekRules(db, date, [...new Set(people.map((p) => p.locationId!))]);
 
     return people.map(({ employee, locationId }) => {
       const mark = markOf.get(employee.id);
-      const punch = firstPunch.get(employee.id) ?? null;
+      const session = firstPunch.get(employee.id) ?? null;
+      const punch = session?.punchInAt ?? null;
+      const site = rules.get(locationId!);
       const r = resolveDay({
         punched: punch !== null,
         mark: mark?.mark ?? null,
         onLeave: onLeave.has(employee.id),
-        weekOff: offToday.has(employee.id),
+        weekOff: isWeekOff({
+          date,
+          rosterSet: site?.rosterSet ?? false,
+          rostered: rostered.has(employee.id),
+          defaultDay: employee.defaultWeekOffDay,
+          weekendFullHouse: site?.weekendFullHouse ?? false,
+        }),
       });
       return {
         employeeId: employee.id,
@@ -205,10 +236,40 @@ export class DeploymentService {
         status: r.status,
         workedOnWeekOff: r.workedOnWeekOff,
         punchInAt: punch ? punch.toISOString() : null,
+        selfiePath: session?.punchInSelfiePath ?? null,
         markReason: mark?.reason ?? null,
         note: null,
       };
     });
+  }
+
+  /**
+   * Per site, for the week containing a date: has the lead set the roster,
+   * and is the weekend full house?
+   */
+  private async weekRules(db: TenantClient, date: string, locationIds: string[]) {
+    const [rosters, reqs] = await Promise.all([
+      db.rosterWeek.findMany({
+        where: { locationId: { in: locationIds }, weekStart: dbDate(mondayOf(date)) },
+        select: { locationId: true },
+      }),
+      db.siteRequirement.findMany({
+        where: { locationId: { in: locationIds }, ...effectiveOn(dbDate(date)) },
+        orderBy: { effectiveFrom: 'desc' },
+        select: { locationId: true, weekendFullHouse: true, minOnSite: true },
+      }),
+    ]);
+    const set = new Set(rosters.map((r) => r.locationId));
+    const out = new Map<string, { rosterSet: boolean; weekendFullHouse: boolean; minOnSite: number }>();
+    for (const id of locationIds) {
+      const req = reqs.find((r) => r.locationId === id);
+      out.set(id, {
+        rosterSet: set.has(id),
+        weekendFullHouse: req?.weekendFullHouse ?? false,
+        minOnSite: req?.minOnSite ?? 0,
+      });
+    }
+    return out;
   }
 
   private async isFrozen(db: TenantClient, date: string): Promise<boolean> {
@@ -274,10 +335,10 @@ export class DeploymentService {
           punchInAt: { gte: zonedInstant(date, '00:00', policy.timezone), lt: cutoffAt },
         },
         orderBy: { punchInAt: 'asc' },
-        select: { employeeId: true, punchInAt: true },
+        select: { employeeId: true, punchInAt: true, punchInSelfiePath: true },
       });
-      const firstPunch = new Map<string, Date>();
-      for (const s of sessions) if (!firstPunch.has(s.employeeId)) firstPunch.set(s.employeeId, s.punchInAt);
+      const firstPunch = new Map<string, (typeof sessions)[number]>();
+      for (const s of sessions) if (!firstPunch.has(s.employeeId)) firstPunch.set(s.employeeId, s);
       people = snaps.map((s) => ({
         employeeId: s.employeeId,
         employeeCode: s.employee.employeeCode,
@@ -285,7 +346,8 @@ export class DeploymentService {
         locationId: s.locationId,
         status: s.status as DayStatusKey,
         workedOnWeekOff: s.workedOnWeekOff,
-        punchInAt: firstPunch.get(s.employeeId)?.toISOString() ?? null,
+        punchInAt: firstPunch.get(s.employeeId)?.punchInAt.toISOString() ?? null,
+        selfiePath: firstPunch.get(s.employeeId)?.punchInSelfiePath ?? null,
         markReason: null,
         note: s.note,
       }));
@@ -333,6 +395,7 @@ export class DeploymentService {
   }
 
   private summarise(
+    date: string,
     meta: Awaited<ReturnType<DeploymentService['sites']>>,
     people: PersonDay[],
   ): SiteDay[] {
@@ -341,6 +404,7 @@ export class DeploymentService {
         const counts = countStatuses(people.filter((p) => p.locationId === site.id).map((p) => p.status));
         const req = site.requirement;
         const present = onSite(counts);
+        const needToday = req ? requiredOnSite(date, counts.deployed, req.minOnSite, req.weekendFullHouse) : 0;
         return {
           locationId: site.id,
           code: site.code,
@@ -348,11 +412,13 @@ export class DeploymentService {
           city: site.city,
           requiredHeadcount: req?.requiredHeadcount ?? null,
           minOnSite: req?.minOnSite ?? null,
+          weekendFullHouse: req?.weekendFullHouse ?? false,
+          neededOnSiteToday: req ? needToday : null,
           leads: site.leads,
           counts,
           onSite: present,
           vacancies: req ? req.requiredHeadcount - counts.deployed : null,
-          belowMinimum: req ? req.minOnSite > 0 && present < req.minOnSite : false,
+          belowMinimum: req ? needToday > 0 && present < needToday : false,
         };
       })
       .sort((a, b) => (b.vacancies ?? 0) - (a.vacancies ?? 0) || a.name.localeCompare(b.name));
@@ -362,7 +428,7 @@ export class DeploymentService {
   async day(user: AuthUser, date: string) {
     const { db, people, scope, mode, cutoffAt, policy } = await this.peopleForDay(user, date);
     const ids = await this.siteIdsFor(db, scope, date, people);
-    const sites = this.summarise(await this.sites(db, date, ids), people);
+    const sites = this.summarise(date, await this.sites(db, date, ids), people);
     const totals = countStatuses(people.map((p) => p.status));
     return {
       date,
@@ -380,8 +446,10 @@ export class DeploymentService {
   async siteDay(user: AuthUser, locationId: string, date: string) {
     const { db, people, scope, mode, cutoffAt, policy } = await this.peopleForDay(user, date);
     this.assertInScope(scope, locationId);
-    const [site] = this.summarise(await this.sites(db, date, [locationId]), people);
+    const [site] = this.summarise(date, await this.sites(db, date, [locationId]), people);
     if (!site) throw new NotFoundException('Site not found.');
+    const mine = people.filter((p) => p.locationId === locationId);
+    const urls = await this.selfies.signedUrls(mine.map((p) => p.selfiePath).filter((x): x is string => !!x));
     const order: DayStatusKey[] = ['NOT_REPORTED', 'ABSENT', 'HALF_DAY', 'LEAVE', 'WEEK_OFF', 'PRESENT'];
     return {
       date,
@@ -389,8 +457,8 @@ export class DeploymentService {
       cutoffTime: policy.cutoffTime,
       cutoffAt: cutoffAt.toISOString(),
       site,
-      people: people
-        .filter((p) => p.locationId === locationId)
+      people: mine
+        .map(({ selfiePath, ...p }) => ({ ...p, selfieUrl: selfiePath ? urls.get(selfiePath) ?? null : null }))
         .sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name)),
     };
   }
@@ -463,7 +531,10 @@ export class DeploymentService {
     });
   }
 
-  /** The roster grid for one site and one week. */
+  /**
+   * The roster grid for one site and one week. If the lead has not set the
+   * week yet, it comes pre-filled from each person's usual week-off day.
+   */
   async weekOffs(user: AuthUser, locationId: string, anyDate: string) {
     this.valid(anyDate);
     const db = this.prisma.forTenant(user.tenantId);
@@ -473,35 +544,62 @@ export class DeploymentService {
     const days = Array.from({ length: 7 }, (_, i) => addDays(start, i));
 
     const people = await this.deployed(db, start, [locationId]);
-    const [rows, meta] = await Promise.all([
+    const [rows, meta, rules] = await Promise.all([
       db.weekOff.findMany({
         where: { locationId, date: { gte: dbDate(days[0]), lte: dbDate(days[6]) } },
         select: { employeeId: true, date: true },
       }),
       this.sites(db, start, [locationId]),
+      this.weekRules(db, start, [locationId]),
     ]);
     if (!meta[0]) throw new NotFoundException('Site not found.');
+    const rule = rules.get(locationId)!;
+    const deployedCount = people.length;
+
+    const grid = people
+      .map((p) => {
+        const saved = new Set(rows.filter((r) => r.employeeId === p.employee.id).map((r) => fromDbDate(r.date)));
+        return {
+          employeeId: p.employee.id,
+          employeeCode: p.employee.employeeCode,
+          name: fullName(p.employee),
+          defaultWeekOffDay: p.employee.defaultWeekOffDay,
+          weekOffs: days.filter((date) =>
+            isWeekOff({
+              date,
+              rosterSet: rule.rosterSet,
+              rostered: saved.has(date),
+              defaultDay: p.employee.defaultWeekOffDay,
+              weekendFullHouse: rule.weekendFullHouse,
+            }),
+          ),
+        };
+      })
+      .sort((a, b) => a.name.localeCompare(b.name));
+
     return {
       locationId,
       siteName: meta[0].name,
       weekStart: start,
-      days,
-      minOnSite: meta[0].requirement?.minOnSite ?? 0,
-      people: people
-        .map((p) => ({
-          employeeId: p.employee.id,
-          employeeCode: p.employee.employeeCode,
-          name: fullName(p.employee),
-          weekOffs: rows.filter((r) => r.employeeId === p.employee.id).map((r) => fromDbDate(r.date)),
-        }))
-        .sort((a, b) => a.name.localeCompare(b.name)),
+      /** false: not set by the lead yet, so the grid shows usual week-off days. */
+      rosterSet: rule.rosterSet,
+      weekendFullHouse: rule.weekendFullHouse,
+      minOnSite: rule.minOnSite,
+      days: days.map((date) => ({
+        date,
+        weekday: WEEKDAY_NAMES[weekdayIndex(date)],
+        weekOffAllowed: !(rule.weekendFullHouse && weekdayIndex(date) >= 5),
+        neededOnSite: requiredOnSite(date, deployedCount, rule.minOnSite, rule.weekendFullHouse),
+        off: grid.filter((g) => g.weekOffs.includes(date)).length,
+      })),
+      people: grid,
     };
   }
 
   /**
-   * Replaces the week's roster for a site. Refused if any day would leave
-   * fewer people on site than the site's minimum. Site leads cannot change
-   * days that have already started; HR can.
+   * Sets the week's roster for a site. Refused if any day would leave fewer
+   * people on site than needed, which on a full-house weekend means anyone
+   * off at all. Site leads cannot change days that have already started; HR can.
    */
   async saveWeekOffs(user: AuthUser, dto: SaveWeekOffsDto) {
     const db = this.prisma.forTenant(user.tenantId);
@@ -515,10 +613,10 @@ export class DeploymentService {
     const days = Array.from({ length: 7 }, (_, i) => addDays(dto.weekStart, i));
     const today = this.today(policy);
     const editable = has(user, 'deployment.manage') ? days : days.filter((d) => d > today);
+    const rule = (await this.weekRules(db, dto.weekStart, [dto.locationId])).get(dto.locationId)!;
 
     const people = await this.deployed(db, dto.weekStart, [dto.locationId]);
     const deployedIds = new Set(people.map((p) => p.employee.id));
-    const offByDate = new Map<string, number>();
     const rows: Array<{ employeeId: string; date: string }> = [];
 
     for (const entry of dto.entries) {
@@ -530,23 +628,42 @@ export class DeploymentService {
         if (!editable.includes(date)) {
           throw new ForbiddenException(`${date} has already started. Ask HR to change it.`);
         }
+        if (rule.weekendFullHouse && weekdayIndex(date) >= 5) {
+          throw new BadRequestException(
+            `${WEEKDAY_NAMES[weekdayIndex(date)]} ${date} is a full-house day at this site: no week-offs on Saturday or Sunday.`,
+          );
+        }
         rows.push({ employeeId: entry.employeeId, date });
       }
     }
 
-    // Count the full week as it will stand: new rows on editable days, existing rows on locked days.
+    // Days the lead can no longer change keep what they had. If the roster
+    // was never set, that was each person's usual day: write it down now, so
+    // setting the roster does not quietly change days already under way.
+    const lockedDays = days.filter((d) => !editable.includes(d));
     const existing = await db.weekOff.findMany({
-      where: { locationId: dto.locationId, date: { gte: dbDate(days[0]), lte: dbDate(days[6]) } },
+      where: { locationId: dto.locationId, date: { in: lockedDays.map(dbDate) } },
       select: { employeeId: true, date: true },
     });
-    for (const e of existing) {
-      const date = fromDbDate(e.date);
-      if (!editable.includes(date)) offByDate.set(date, (offByDate.get(date) ?? 0) + 1);
-    }
-    for (const r of rows) offByDate.set(r.date, (offByDate.get(r.date) ?? 0) + 1);
+    const keep: Array<{ employeeId: string; date: string }> = rule.rosterSet
+      ? existing.map((e) => ({ employeeId: e.employeeId, date: fromDbDate(e.date) }))
+      : people.flatMap((p) =>
+          lockedDays
+            .filter((date) =>
+              isWeekOff({
+                date,
+                rosterSet: false,
+                rostered: false,
+                defaultDay: p.employee.defaultWeekOffDay,
+                weekendFullHouse: rule.weekendFullHouse,
+              }),
+            )
+            .map((date) => ({ employeeId: p.employee.id, date })),
+        );
 
-    const [meta] = await this.sites(db, dto.weekStart, [dto.locationId]);
-    const short = rosterShortfalls(days, people.length, meta?.requirement?.minOnSite ?? 0, offByDate);
+    const offByDate = new Map<string, number>();
+    for (const r of [...keep, ...rows]) offByDate.set(r.date, (offByDate.get(r.date) ?? 0) + 1);
+    const short = rosterShortfalls(days, people.length, rule.minOnSite, rule.weekendFullHouse, offByDate);
     if (short.length > 0) {
       throw new BadRequestException({
         message: `Too many week-offs on ${short.map((s) => s.date).join(', ')}: fewer than ${short[0].minOnSite} would be on site.`,
@@ -556,10 +673,10 @@ export class DeploymentService {
 
     return db.$transaction(async (tx) => {
       await tx.weekOff.deleteMany({
-        where: { locationId: dto.locationId, date: { in: editable.map(dbDate) } },
+        where: { locationId: dto.locationId, date: { gte: dbDate(days[0]), lte: dbDate(days[6]) } },
       });
       await tx.weekOff.createMany({
-        data: rows.map((r) => ({
+        data: [...keep, ...rows].map((r) => ({
           tenantId: user.tenantId,
           employeeId: r.employeeId,
           locationId: dto.locationId,
@@ -568,7 +685,38 @@ export class DeploymentService {
         })),
         skipDuplicates: true,
       });
+      await tx.rosterWeek.upsert({
+        where: { locationId_weekStart: { locationId: dto.locationId, weekStart: dbDate(dto.weekStart) } },
+        create: {
+          tenantId: user.tenantId,
+          locationId: dto.locationId,
+          weekStart: dbDate(dto.weekStart),
+          submittedBy: user.userId,
+        },
+        update: { submittedBy: user.userId, submittedAt: new Date() },
+      });
       return { weekStart: dto.weekStart, saved: rows.length };
+    });
+  }
+
+  /** A person's usual week-off day. Site lead for their own sites, or HR. */
+  async setDefaultWeekOff(user: AuthUser, employeeId: string, dto: DefaultWeekOffDto) {
+    const db = this.prisma.forTenant(user.tenantId);
+    const policy = await this.policy(db);
+    const today = this.today(policy);
+    const scope = await this.scope(db, user, today);
+    const locationId = await this.locationOf(db, employeeId, today);
+    this.assertInScope(scope, locationId);
+    if (dto.weekday !== null && dto.weekday >= 5) {
+      const rule = (await this.weekRules(db, today, [locationId])).get(locationId)!;
+      if (rule.weekendFullHouse) {
+        throw new BadRequestException('This site is full house on weekends. Pick a weekday, Monday to Friday.');
+      }
+    }
+    return db.employee.update({
+      where: { id: employeeId },
+      data: { defaultWeekOffDay: dto.weekday },
+      select: { id: true, defaultWeekOffDay: true },
     });
   }
 
@@ -604,6 +752,7 @@ export class DeploymentService {
           locationId,
           requiredHeadcount: dto.requiredHeadcount,
           minOnSite: dto.minOnSite ?? 0,
+          weekendFullHouse: dto.weekendFullHouse ?? true,
           effectiveFrom: from,
           createdBy: user.userId,
         },
@@ -611,6 +760,10 @@ export class DeploymentService {
     });
   }
 
+  /**
+   * Names the site's lead from a date. Each site has one lead: naming a new
+   * one ends the previous lead's term the day before.
+   */
   async addLead(user: AuthUser, locationId: string, dto: AddLeadDto) {
     const db = this.prisma.forTenant(user.tenantId);
     const [loc, emp] = await Promise.all([
@@ -619,9 +772,33 @@ export class DeploymentService {
     ]);
     if (!loc) throw new NotFoundException('Site not found.');
     if (!emp) throw new NotFoundException('Employee not found.');
-    return db.siteLead.create({
-      data: { tenantId: user.tenantId, locationId, employeeId: dto.employeeId, effectiveFrom: dbDate(dto.effectiveFrom) },
+    const from = dbDate(dto.effectiveFrom);
+    return db.$transaction(async (tx) => {
+      await tx.siteLead.deleteMany({ where: { locationId, effectiveFrom: { gte: from } } });
+      await tx.siteLead.updateMany({
+        where: { locationId, OR: [{ effectiveTo: null }, { effectiveTo: { gte: from } }] },
+        data: { effectiveTo: dbDate(addDays(dto.effectiveFrom, -1)) },
+      });
+      return tx.siteLead.create({
+        data: { tenantId: user.tenantId, locationId, employeeId: dto.employeeId, effectiveFrom: from },
+      });
     });
+  }
+
+  async setPolicy(user: AuthUser, dto: SetPolicyDto) {
+    const db = this.prisma.forTenant(user.tenantId);
+    const data = {
+      ...(dto.cutoffTime !== undefined ? { cutoffTime: dto.cutoffTime } : {}),
+      ...(dto.abscondStreakDays !== undefined ? { abscondStreakDays: dto.abscondStreakDays } : {}),
+      ...(dto.selfieRequired !== undefined ? { selfieRequired: dto.selfieRequired } : {}),
+    };
+    if (dto.selfieRequired && !this.selfies.enabled) {
+      throw new BadRequestException('Selfie storage is not set up on the server yet (SUPABASE_URL and key).');
+    }
+    const existing = await db.deploymentPolicy.findFirst({});
+    return existing
+      ? db.deploymentPolicy.update({ where: { id: existing.id }, data })
+      : db.deploymentPolicy.create({ data: { tenantId: user.tenantId, ...data } });
   }
 
   async removeLead(user: AuthUser, locationId: string, employeeId: string, date: string) {
@@ -679,6 +856,21 @@ export class DeploymentService {
           locationId: list[list.length - 1].locationId,
           message: `${fullName(list[0].employee)}: absent or unreported ${streak} days running`,
         });
+      }
+    }
+    // At the weekend, warn about next week's rosters still on usual days.
+    if (weekdayIndex(date) >= 5) {
+      const nextWeek = addDays(mondayOf(date), 7);
+      const ids = today.sites.map((s) => s.locationId);
+      const rules = await this.weekRules(db, nextWeek, ids);
+      for (const s of today.sites) {
+        if (!rules.get(s.locationId)?.rosterSet) {
+          alerts.push({
+            kind: 'ROSTER_NOT_SET',
+            locationId: s.locationId,
+            message: `${s.name}: week-offs for the week of ${nextWeek} not set; usual days will apply`,
+          });
+        }
       }
     }
     return { date, mode: today.mode, alerts };

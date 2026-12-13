@@ -46,6 +46,12 @@ export class PunchInDto extends FixDto {
 
   @ApiPropertyOptional() @IsOptional() @IsString() @MaxLength(32)
   appVersion?: string;
+
+  @ApiPropertyOptional({
+    description: 'Selfie taken at punch-in: base64 JPEG, PNG or WebP, up to 1 MB. Required when the tenant requires selfies.',
+  })
+  @IsOptional() @IsString() @MaxLength(1_500_000)
+  selfie?: string;
 }
 
 export class PunchOutDto extends FixDto {}

@@ -3,14 +3,17 @@ import { Type } from 'class-transformer';
 import {
   ArrayMaxSize,
   IsArray,
+  IsBoolean,
   IsIn,
   IsInt,
   IsOptional,
   IsString,
   IsUUID,
   Matches,
+  Max,
   MaxLength,
   Min,
+  ValidateIf,
   ValidateNested,
 } from 'class-validator';
 
@@ -72,6 +75,10 @@ export class SetRequirementDto {
   @ApiPropertyOptional({ example: 7 }) @IsOptional() @IsInt() @Min(0)
   minOnSite?: number;
 
+  @ApiPropertyOptional({ default: true, description: 'Saturday and Sunday need everyone on site: no week-offs' })
+  @IsOptional() @IsBoolean()
+  weekendFullHouse?: boolean;
+
   @ApiProperty({ example: '2026-12-14' }) @Matches(DATE)
   effectiveFrom!: string;
 }
@@ -82,4 +89,21 @@ export class AddLeadDto {
 
   @ApiProperty({ example: '2026-12-14' }) @Matches(DATE)
   effectiveFrom!: string;
+}
+
+export class DefaultWeekOffDto {
+  @ApiProperty({ nullable: true, example: 2, description: '0 = Monday ... 6 = Sunday; null clears it' })
+  @ValidateIf((o) => o.weekday !== null) @IsInt() @Min(0) @Max(6)
+  weekday!: number | null;
+}
+
+export class SetPolicyDto {
+  @ApiPropertyOptional({ example: '12:30' }) @IsOptional() @Matches(/^([01]\d|2[0-3]):[0-5]\d$/)
+  cutoffTime?: string;
+
+  @ApiPropertyOptional({ example: 3 }) @IsOptional() @IsInt() @Min(1) @Max(30)
+  abscondStreakDays?: number;
+
+  @ApiPropertyOptional({ description: 'Punch-in must carry a selfie' }) @IsOptional() @IsBoolean()
+  selfieRequired?: boolean;
 }
