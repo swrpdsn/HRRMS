@@ -19,6 +19,7 @@ and writes an audit row. There are no mock responses or hardcoded fixtures.
 | Leave | Balances, overlap checks, approval chain, transactional deduction |
 | Certification | Expiry tracking, renewal windows, deployment gating |
 | Attendance | Geo-tagged punches, geofencing, consent, retention |
+| Deployment | Daily site-wise headcount frozen at 12:30, week-off roster, site-lead marks — see [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) |
 | Database | Supabase Postgres 17, Mumbai, 25 tables, API exposure closed |
 | API docs | OpenAPI at `/api/docs` |
 
@@ -53,6 +54,9 @@ npx prisma migrate resolve --applied 20260101000000_init
 npx prisma migrate resolve --applied 20261205000000_attendance_geo
 npx prisma migrate resolve --applied 20261206000000_revoke_public_api_grants
 npx prisma migrate resolve --applied 20261206000001_enable_rls_deny_by_default
+
+# New since then — this one is NOT on Supabase yet, so deploy it:
+npx prisma migrate deploy
 
 npm run seed
 npm run start:dev          # http://localhost:4000/api/docs
@@ -97,7 +101,7 @@ apps/api                   NestJS modular monolith
   prisma/seed.ts           Permissions, roles, org, leave, certifications, geofences
   prisma/rls/              Tenant-isolation RLS, prepared but not wired
   src/common/prisma        Tenant isolation — read this first
-  src/modules              auth, employees, leave, certifications, attendance, audit, health
+  src/modules              auth, employees, leave, certifications, attendance, deployment, audit, health
 apps/web                   Next.js App Router console
 apps/mobile/lib            Background location for the field app
 docs/                      Architecture, security, Supabase, tracking, gaps, roadmap

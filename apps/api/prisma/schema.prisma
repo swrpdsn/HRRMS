@@ -44,6 +44,7 @@ model Tenant {
   roles         Role[]
   auditLogs     AuditLog[]
   trackingPolicy TrackingPolicy?
+  deploymentPolicy DeploymentPolicy?
 }
 
 enum TenantStatus {
@@ -205,6 +206,8 @@ model Location {
 
   tenant      Tenant   @relation(fields: [tenantId], references: [id])
   assignments EmployeeAssignment[]
+  requirements SiteRequirement[]
+  siteLeads   SiteLead[]
 
   @@unique([tenantId, code])
   @@index([tenantId])
@@ -307,6 +310,10 @@ model Employee {
   documents      Document[]
   attendanceSessions AttendanceSession[]
   trackingConsents   TrackingConsent[]
+  weekOffs           WeekOff[]
+  dayMarks           DayMark[]
+  daySnapshots       DaySnapshot[]
+  leadsSites         SiteLead[]
 
   @@unique([tenantId, employeeCode])
   @@index([tenantId, status])
@@ -708,4 +715,136 @@ model LocationPing {
   @@unique([sessionId, capturedAt])
   @@index([tenantId, employeeId, capturedAt])
   @@index([tenantId, capturedAt])
+}
+
+// ---------------------------------------------------------------- deployment
+//
+// Daily site-wise headcount for deployed workforces: who is present, on
+// week-off, on leave or absent at each site, frozen at a daily cutoff.
+// See docs/DEPLOYMENT.md.
+
+/// Per-tenant rules for the daily deployment view.
+model DeploymentPolicy {
+  id                 String   @id @default(uuid()) @db.Uuid
+  tenantId           String   @unique @db.Uuid
+  /// Local time (HH:mm, tenant timezone) at which the day is frozen.
+  cutoffTime         String   @default("12:30")
+  timezone           String   @default("Asia/Kolkata")
+  /// Consecutive absent / unreported days before someone is flagged as a possible abscond.
+  abscondStreakDays  Int      @default(3)
+  createdAt          DateTime @default(now())
+  updatedAt          DateTime @updatedAt
+
+  tenant             Tenant   @relation(fields: [tenantId], references: [id])
+}
+
+/// Required headcount for a site. Effective-dated: a change from 10 to 15
+/// closes the old row and opens a new one, so past days still read correctly.
+model SiteRequirement {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @db.Uuid
+  locationId        String    @db.Uuid
+  requiredHeadcount Int
+  /// Fewest people who must be on site on any one day. Week-off rosters below this are refused.
+  minOnSite         Int       @default(0)
+  effectiveFrom     DateTime  @db.Date
+  effectiveTo       DateTime? @db.Date
+  createdAt         DateTime  @default(now())
+  createdBy         String?   @db.Uuid
+
+  location          Location  @relation(fields: [locationId], references: [id])
+
+  @@index([tenantId, locationId, effectiveFrom])
+}
+
+/// Which employee leads which site. One lead may run several sites, and a
+/// site may have more than one lead. Effective-dated like assignments.
+model SiteLead {
+  id            String    @id @default(uuid()) @db.Uuid
+  tenantId      String    @db.Uuid
+  locationId    String    @db.Uuid
+  employeeId    String    @db.Uuid
+  effectiveFrom DateTime  @db.Date
+  effectiveTo   DateTime? @db.Date
+  createdAt     DateTime  @default(now())
+
+  location      Location  @relation(fields: [locationId], references: [id])
+  employee      Employee  @relation(fields: [employeeId], references: [id])
+
+  @@index([tenantId, employeeId])
+  @@index([tenantId, locationId])
+}
+
+/// One rostered week-off for one person on one date.
+model WeekOff {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  employeeId  String   @db.Uuid
+  locationId  String   @db.Uuid
+  date        DateTime @db.Date
+  createdAt   DateTime @default(now())
+  createdBy   String?  @db.Uuid
+
+  employee    Employee @relation(fields: [employeeId], references: [id])
+
+  @@unique([employeeId, date])
+  @@index([tenantId, locationId, date])
+}
+
+enum DayMarkType {
+  ABSENT
+  HALF_DAY
+}
+
+/// A site lead's mark for someone on a date. A lead can say someone is
+/// absent or on a half-day; a lead can never say someone is present.
+/// Presence only comes from a punch.
+model DayMark {
+  id          String      @id @default(uuid()) @db.Uuid
+  tenantId    String      @db.Uuid
+  employeeId  String      @db.Uuid
+  locationId  String      @db.Uuid
+  date        DateTime    @db.Date
+  mark        DayMarkType
+  reason      String?
+  markedBy    String?     @db.Uuid
+  createdAt   DateTime    @default(now())
+  updatedAt   DateTime    @updatedAt
+
+  employee    Employee    @relation(fields: [employeeId], references: [id])
+
+  @@unique([employeeId, date])
+  @@index([tenantId, locationId, date])
+}
+
+enum DayStatus {
+  PRESENT
+  HALF_DAY
+  LEAVE
+  WEEK_OFF
+  ABSENT
+  NOT_REPORTED
+}
+
+/// The frozen status of one person on one date, written at the cutoff.
+/// After the freeze only HR can change it; every change is audited.
+model DaySnapshot {
+  id           String    @id @default(uuid()) @db.Uuid
+  tenantId     String    @db.Uuid
+  employeeId   String    @db.Uuid
+  locationId   String    @db.Uuid
+  date         DateTime  @db.Date
+  status       DayStatus
+  /// Set on a week-off day that was worked: earns one compensatory day.
+  workedOnWeekOff Boolean @default(false)
+  note         String?
+  frozenAt     DateTime  @default(now())
+  correctedBy  String?   @db.Uuid
+  correctedAt  DateTime?
+
+  employee     Employee  @relation(fields: [employeeId], references: [id])
+
+  @@unique([employeeId, date])
+  @@index([tenantId, date])
+  @@index([tenantId, locationId, date])
 }

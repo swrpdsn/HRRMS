@@ -22,6 +22,9 @@ const PERMISSIONS: Array<[string, string, string]> = [
   // Deliberately separate from employee.read: being able to see someone's
   // record should not mean being able to replay their day.
   ['location.view', 'attendance', 'View an employee location trail'],
+  ['deployment.view_all', 'deployment', 'See every site in the daily deployment view'],
+  ['deployment.lead', 'deployment', 'Run the sites you lead: week-offs, absent and half-day marks'],
+  ['deployment.manage', 'deployment', 'Set site headcount and leads, freeze days, correct frozen statuses'],
   ['org.manage', 'org', 'Manage locations, departments and designations'],
   ['user.manage', 'iam', 'Manage users and role assignments'],
 ];
@@ -53,7 +56,7 @@ const ROLES: Record<string, { name: string; description: string; permissions: st
     // deliberate split, not an omission.
     permissions: [
       'employee.read', 'leave.approve', 'certification.read',
-      'attendance.punch', 'attendance.review',
+      'attendance.punch', 'attendance.review', 'deployment.lead',
     ],
   },
   EMPLOYEE: {
@@ -336,6 +339,28 @@ async function main(): Promise<void> {
     where: { tenantId: tenant.id, employeeCode: { in: ['DM-0003', 'DM-0004'] } },
     data: { locationTracked: true },
   });
+
+  // Deployment: headcount targets for the two site locations, and the
+  // manager as lead of both, so the daily view and his roster screen have content.
+  console.log('Seeding deployment...');
+  await prisma.deploymentPolicy.upsert({
+    where: { tenantId: tenant.id },
+    update: {},
+    create: { tenantId: tenant.id, cutoffTime: '12:30', timezone: 'Asia/Kolkata', abscondStreakDays: 3 },
+  });
+  for (const [loc, required, minimum] of [[1, 3, 1], [2, 2, 1]] as const) {
+    const locationId = locations[loc].id;
+    if ((await prisma.siteRequirement.count({ where: { tenantId: tenant.id, locationId } })) === 0) {
+      await prisma.siteRequirement.create({
+        data: { tenantId: tenant.id, locationId, requiredHeadcount: required, minOnSite: minimum, effectiveFrom: new Date('2025-04-01') },
+      });
+    }
+    if ((await prisma.siteLead.count({ where: { tenantId: tenant.id, locationId } })) === 0) {
+      await prisma.siteLead.create({
+        data: { tenantId: tenant.id, locationId, employeeId: created['DM-0002'], effectiveFrom: new Date('2025-04-01') },
+      });
+    }
+  }
 
   // One certificate already expired and one expiring soon, so the board has content.
   const bosiet = await prisma.certification.findFirst({ where: { tenantId: tenant.id, code: 'BOSIET' } });

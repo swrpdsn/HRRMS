@@ -12,6 +12,7 @@ import { EmployeesModule } from './modules/employees/employees.module';
 import { LeaveModule } from './modules/leave/leave.module';
 import { CertificationsModule } from './modules/certifications/certifications.module';
 import { AttendanceModule } from './modules/attendance/attendance.module';
+import { DeploymentModule } from './modules/deployment/deployment.module';
 import { AuditModule } from './modules/audit/audit.module';
 import { HealthModule } from './modules/health/health.module';
 
@@ -25,6 +26,7 @@ import { HealthModule } from './modules/health/health.module';
     LeaveModule,
     CertificationsModule,
     AttendanceModule,
+    DeploymentModule,
     AuditModule,
     HealthModule,
   ],

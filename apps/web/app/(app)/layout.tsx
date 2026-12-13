@@ -6,15 +6,16 @@ import { useEffect } from 'react';
 import clsx from 'clsx';
 import { useSession } from '../providers';
 
-const NAV = [
+const NAV: Array<{ href: string; label: string; anyOf?: string[] }> = [
   { href: '/overview', label: 'Overview' },
+  { href: '/deployment', label: 'Deployment', anyOf: ['deployment.view_all', 'deployment.lead'] },
   { href: '/employees', label: 'People' },
   { href: '/certificates', label: 'Certificates' },
   { href: '/leave', label: 'Leave' },
 ];
 
 export default function AppLayout({ children }: { children: React.ReactNode }) {
-  const { session, ready, signOut } = useSession();
+  const { session, ready, signOut, can } = useSession();
   const pathname = usePathname();
   const router = useRouter();
 
@@ -30,7 +31,7 @@ export default function AppLayout({ children }: { children: React.ReactNode }) {
       <nav className="flex gap-1 border-b border-line bg-ink px-4 py-3 md:flex-col md:gap-0 md:border-b-0 md:border-r md:px-0 md:py-5">
         <p className="data mb-0 px-4 text-sm text-white/50 md:mb-6">Workforce</p>
         <div className="flex gap-1 md:flex-col">
-          {NAV.map((item) => {
+          {NAV.filter((item) => !item.anyOf || item.anyOf.some(can)).map((item) => {
             const active = pathname.startsWith(item.href);
             return (
               <Link
