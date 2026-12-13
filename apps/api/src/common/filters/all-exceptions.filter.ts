@@ -1,6 +1,6 @@
 import { ArgumentsHost, Catch, ExceptionFilter, HttpException, HttpStatus, Logger } from '@nestjs/common';
 import { Prisma } from '@prisma/client';
-import { redact } from '../redact';
+import { redact, redactPath } from '../redact';
 
 @Catch()
 export class AllExceptionsFilter implements ExceptionFilter {
@@ -14,12 +14,17 @@ export class AllExceptionsFilter implements ExceptionFilter {
     let status = HttpStatus.INTERNAL_SERVER_ERROR;
     let message: string | string[] = 'Something went wrong. Try again.';
     let code = 'INTERNAL_ERROR';
+    const details: Record<string, unknown> = {};
 
     if (exception instanceof HttpException) {
       status = exception.getStatus();
       const body = exception.getResponse() as any;
       message = body?.message ?? exception.message;
       code = body?.error ?? exception.name;
+      // Field-level detail a form can show next to each field.
+      for (const k of ['errors', 'missingDocs', 'shortfalls'] as const) {
+        if (body && typeof body === 'object' && body[k] !== undefined) details[k] = body[k];
+      }
     } else if (exception instanceof Prisma.PrismaClientKnownRequestError) {
       if (exception.code === 'P2002') {
         status = HttpStatus.CONFLICT;
@@ -35,7 +40,7 @@ export class AllExceptionsFilter implements ExceptionFilter {
 
     if (status >= 500) {
       this.logger.error(
-        `${req.method} ${req.url} ${status}`,
+        `${req.method} ${redactPath(req.url)} ${status}`,
         exception instanceof Error ? exception.stack : String(exception),
       );
     }
@@ -44,7 +49,8 @@ export class AllExceptionsFilter implements ExceptionFilter {
       statusCode: status,
       code,
       message,
-      path: req.url,
+      ...details,
+      path: redactPath(req.url),
       timestamp: new Date().toISOString(),
       ...(process.env.NODE_ENV === 'development' && req.body
         ? { requestBody: redact(req.body) }

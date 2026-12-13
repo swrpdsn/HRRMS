@@ -29,9 +29,28 @@ export class ApiError extends Error {
     message: string,
     readonly status: number,
     readonly code?: string,
+    /** Field-level detail from the API: errors per field, missing documents. */
+    readonly details: { errors?: Record<string, string>; missingDocs?: string[] } = {},
   ) {
     super(message);
   }
+}
+
+/** Calls an endpoint that needs no sign-in (the joining form). */
+export async function publicApi<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const res = await fetch(`${BASE}${path}`, {
+    ...init,
+    headers: { 'Content-Type': 'application/json', ...(init.headers ?? {}) },
+  });
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message = Array.isArray(body.message) ? body.message.join(' ') : body.message;
+    throw new ApiError(message ?? 'Request failed.', res.status, body.code, {
+      errors: body.errors,
+      missingDocs: body.missingDocs,
+    });
+  }
+  return body as T;
 }
 
 let refreshing: Promise<boolean> | null = null;
@@ -81,7 +100,10 @@ export async function api<T>(path: string, init: RequestInit = {}, retry = true)
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     const message = Array.isArray(body.message) ? body.message.join(' ') : body.message;
-    throw new ApiError(message ?? 'Request failed.', res.status, body.code);
+    throw new ApiError(message ?? 'Request failed.', res.status, body.code, {
+      errors: body.errors,
+      missingDocs: body.missingDocs,
+    });
   }
   return body as T;
 }

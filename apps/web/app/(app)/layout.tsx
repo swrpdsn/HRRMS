@@ -10,6 +10,7 @@ const NAV: Array<{ href: string; label: string; anyOf?: string[] }> = [
   { href: '/overview', label: 'Overview' },
   { href: '/staffing', label: 'Staffing', anyOf: ['deployment.view_all', 'deployment.lead'] },
   { href: '/deployment', label: 'Daily status', anyOf: ['deployment.view_all', 'deployment.lead'] },
+  { href: '/onboarding', label: 'Joining', anyOf: ['onboarding.manage'] },
   { href: '/employees', label: 'People' },
   { href: '/certificates', label: 'Certificates' },
   { href: '/leave', label: 'Leave' },

@@ -287,6 +287,12 @@ model Employee {
   exitReason     String?
   /// Left without notice. Kept apart from exitReason so it can be counted.
   absconded      Boolean  @default(false)
+  fatherName     String?
+  currentAddress String?
+  permanentAddress String?
+  emergencyContactName String?
+  emergencyRelation String?
+  qualification  String?
 
   dateOfJoining  DateTime  @db.Date
   dateOfLeaving  DateTime? @db.Date
@@ -328,6 +334,7 @@ model Employee {
   dayMarks           DayMark[]
   daySnapshots       DaySnapshot[]
   leadsSites         SiteLead[]
+  bankAccounts       EmployeeBankAccount[]
 
   @@unique([tenantId, employeeCode])
   @@index([tenantId, status])
@@ -886,4 +893,95 @@ model DaySnapshot {
   @@unique([employeeId, date])
   @@index([tenantId, date])
   @@index([tenantId, locationId, date])
+}
+
+// ---------------------------------------------------------------- onboarding
+//
+// A joining link: the new joiner fills in their own details and uploads
+// documents; HR reviews and approves before anything enters the employee
+// record. See docs/ONBOARDING.md.
+
+enum InviteStatus {
+  SENT        // link created, not yet verified
+  VERIFIED    // code entered, filling in
+  SUBMITTED   // waiting for HR
+  RETURNED    // HR sent it back with a note
+  APPROVED
+  REVOKED
+}
+
+model OnboardingInvite {
+  id             String       @id @default(uuid()) @db.Uuid
+  tenantId       String       @db.Uuid
+  /// sha256 of the link token. The token itself is never stored.
+  tokenHash      String       @unique
+  name           String
+  mobile         String
+  locationId     String?      @db.Uuid
+  designationId  String?      @db.Uuid
+  expectedJoining DateTime?   @db.Date
+  monthlyCtc     Int?
+  status         InviteStatus @default(SENT)
+  expiresAt      DateTime
+  /// sha256 of the current 6-digit code, and when it stops working.
+  codeHash       String?
+  codeExpiresAt  DateTime?
+  codeAttempts   Int          @default(0)
+  codesSent      Int          @default(0)
+  /// sha256 of the session token handed out after the code is entered.
+  sessionHash    String?
+  sessionExpiresAt DateTime?
+  /// What the joiner filled in. Aadhaar is reduced to last 4 + hash and the
+  /// bank account number is encrypted before it is stored here.
+  data           Json?
+  submittedAt    DateTime?
+  reviewNote     String?
+  reviewedBy     String?      @db.Uuid
+  reviewedAt     DateTime?
+  employeeId     String?      @db.Uuid
+  createdBy      String?      @db.Uuid
+  createdAt      DateTime     @default(now())
+  updatedAt      DateTime     @updatedAt
+
+  documents      OnboardingDocument[]
+
+  @@index([tenantId, status])
+}
+
+model OnboardingDocument {
+  id          String   @id @default(uuid()) @db.Uuid
+  tenantId    String   @db.Uuid
+  inviteId    String   @db.Uuid
+  /// PHOTO, AADHAAR_FRONT, AADHAAR_BACK, PAN, BANK_PROOF, EDUCATION, OTHER
+  kind        String
+  fileName    String
+  storagePath String
+  mimeType    String
+  sizeBytes   Int
+  createdAt   DateTime @default(now())
+
+  invite      OnboardingInvite @relation(fields: [inviteId], references: [id], onDelete: Cascade)
+
+  @@index([tenantId, inviteId])
+}
+
+/// Salary account. The account number is encrypted (AES-256-GCM, key from
+/// FIELD_ENCRYPTION_KEY); only the last 4 digits are readable without it.
+model EmployeeBankAccount {
+  id                String    @id @default(uuid()) @db.Uuid
+  tenantId          String    @db.Uuid
+  employeeId        String    @db.Uuid
+  holderName        String
+  bankName          String?
+  ifsc              String
+  accountLast4      String
+  accountEncrypted  String
+  effectiveFrom     DateTime  @db.Date
+  effectiveTo       DateTime? @db.Date
+  createdAt         DateTime  @default(now())
+  createdBy         String?   @db.Uuid
+
+  employee          Employee  @relation(fields: [employeeId], references: [id])
+
+  @@index([tenantId, employeeId])
 }

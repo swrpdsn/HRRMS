@@ -8,7 +8,14 @@ const SENSITIVE = [
   'accountnumber', 'bankaccount', 'ifsc',
   'token', 'accesstoken', 'refreshtoken', 'authorization',
   'mfasecret', 'otp', 'pan',
+  'accountnumberconfirm', 'accountencrypted', 'code', 'session', 'x-join-session',
+  'filebase64', 'selfie',
 ];
+
+/** Joining-link tokens are keys: keep them out of logged and returned paths. */
+export function redactPath(url: string): string {
+  return url.replace(/\/public\/join\/[^/?#]+/, '/public/join/[token]');
+}
 
 export function redact<T>(value: T, depth = 0): T {
   if (depth > 6 || value === null || typeof value !== 'object') return value;

@@ -13,6 +13,7 @@ import { LeaveModule } from './modules/leave/leave.module';
 import { CertificationsModule } from './modules/certifications/certifications.module';
 import { AttendanceModule } from './modules/attendance/attendance.module';
 import { StorageModule } from './common/storage/storage.module';
+import { OnboardingModule } from './modules/onboarding/onboarding.module';
 import { StaffingModule } from './modules/staffing/staffing.module';
 import { DeploymentModule } from './modules/deployment/deployment.module';
 import { AuditModule } from './modules/audit/audit.module';
@@ -30,6 +31,7 @@ import { HealthModule } from './modules/health/health.module';
     AttendanceModule,
     DeploymentModule,
     StaffingModule,
+    OnboardingModule,
     StorageModule,
     AuditModule,
     HealthModule,

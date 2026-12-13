@@ -19,6 +19,31 @@ const TYPES: Array<{ mime: string; ext: string; magic: number[] }> = [
   { mime: 'image/webp', ext: 'webp', magic: [0x52, 0x49, 0x46, 0x46] }, // RIFF....WEBP
 ];
 
+const PDF = { mime: 'application/pdf', ext: 'pdf', magic: [0x25, 0x50, 0x44, 0x46] }; // %PDF
+
+/**
+ * Decodes a base64 file and checks what it really is by its first bytes,
+ * never by its name or the type the browser claims.
+ */
+export function decodeFile(
+  input: string,
+  opts: { maxBytes: number; allowPdf: boolean },
+): { bytes: Buffer; mime: string; ext: string } {
+  const base64 = input.replace(/^data:[a-z/+.-]+;base64,/i, '').replace(/\s/g, '');
+  if (!/^[A-Za-z0-9+/]+=*$/.test(base64)) throw new BadRequestException('That file could not be read.');
+  const bytes = Buffer.from(base64, 'base64');
+  if (bytes.length < 100) throw new BadRequestException('That file is empty or too small.');
+  if (bytes.length > opts.maxBytes) {
+    throw new BadRequestException(`That file is over ${Math.round(opts.maxBytes / 1024 / 1024 * 10) / 10} MB. Take a photo instead, or a smaller scan.`);
+  }
+  const types = opts.allowPdf ? [...TYPES, PDF] : TYPES;
+  const type = types.find((t) => t.magic.every((b, i) => bytes[i] === b));
+  if (!type || (type.ext === 'webp' && bytes.subarray(8, 12).toString('ascii') !== 'WEBP')) {
+    throw new BadRequestException(opts.allowPdf ? 'Upload a photo (JPEG, PNG, WebP) or a PDF.' : 'Upload a JPEG, PNG or WebP photo.');
+  }
+  return { bytes, mime: type.mime, ext: type.ext };
+}
+
 /** Decodes a base64 image (with or without a data: prefix) and checks what it really is. */
 export function decodeSelfie(input: string): { bytes: Buffer; mime: string; ext: string } {
   const base64 = input.replace(/^data:image\/[a-z]+;base64,/i, '').replace(/\s/g, '');
@@ -47,6 +72,50 @@ export class SelfieStorageService {
 
   get enabled(): boolean {
     return this.config() !== null;
+  }
+
+  /** Stores bytes at a path in a private bucket. */
+  async put(bucket: string, path: string, bytes: Buffer, mime: string): Promise<void> {
+    const cfg = this.config();
+    if (!cfg) throw new ServiceUnavailableException('File storage is not set up on the server.');
+    const res = await fetch(`${cfg.url}/storage/v1/object/${bucket}/${path}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${cfg.key}`, apikey: cfg.key, 'Content-Type': mime, 'x-upsert': 'false' },
+      body: bytes,
+    });
+    if (!res.ok) {
+      this.log.error(`Upload to ${bucket} failed: ${res.status} ${await res.text().catch(() => '')}`);
+      throw new ServiceUnavailableException('The file could not be saved. Try again.');
+    }
+  }
+
+  async removeFrom(bucket: string, paths: string[]): Promise<void> {
+    const cfg = this.config();
+    if (!cfg || paths.length === 0) return;
+    await fetch(`${cfg.url}/storage/v1/object/${bucket}`, {
+      method: 'DELETE',
+      headers: { Authorization: `Bearer ${cfg.key}`, apikey: cfg.key, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prefixes: paths }),
+    }).catch(() => undefined);
+  }
+
+  async signedUrlsIn(bucket: string, paths: string[]): Promise<Map<string, string>> {
+    const out = new Map<string, string>();
+    const cfg = this.config();
+    if (!cfg || paths.length === 0) return out;
+    try {
+      const res = await fetch(`${cfg.url}/storage/v1/object/sign/${bucket}`, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${cfg.key}`, apikey: cfg.key, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ expiresIn: SIGNED_URL_SECONDS, paths }),
+      });
+      if (!res.ok) return out;
+      const rows = (await res.json()) as Array<{ path: string; signedURL?: string; error?: string | null }>;
+      for (const r of rows) if (r.signedURL && !r.error) out.set(r.path, `${cfg.url}/storage/v1${r.signedURL}`);
+    } catch (e) {
+      this.log.warn(`Could not sign URLs in ${bucket}: ${(e as Error).message}`);
+    }
+    return out;
   }
 
   /** Stores the selfie and returns its object path. */

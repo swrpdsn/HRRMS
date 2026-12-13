@@ -24,6 +24,7 @@ const PERMISSIONS: Array<[string, string, string]> = [
   ['location.view', 'attendance', 'View an employee location trail'],
   ['deployment.view_all', 'deployment', 'See every site in the daily deployment view'],
   ['deployment.lead', 'deployment', 'Run the sites you lead: week-offs, absent and half-day marks'],
+  ['onboarding.manage', 'onboarding', 'Send joining links, review what joiners submit, approve them into the records'],
   ['deployment.manage', 'deployment', 'Set site headcount and leads, freeze days, correct frozen statuses'],
   ['org.manage', 'org', 'Manage locations, departments and designations'],
   ['user.manage', 'iam', 'Manage users and role assignments'],
