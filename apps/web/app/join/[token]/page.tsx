@@ -171,7 +171,7 @@ async function prepare(file: File): Promise<string> {
 
 export default function JoinPage() {
   const { token } = useParams<{ token: string }>();
-  const lang: Lang = 'en';
+  const lang = 'en' as Lang;
   const t = T[lang];
   const [info, setInfo] = useState<Info | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
