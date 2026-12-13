@@ -171,7 +171,7 @@ async function prepare(file: File): Promise<string> {
 
 export default function JoinPage() {
   const { token } = useParams<{ token: string }>();
-  const [lang, setLang] = useState<Lang>('hi');
+  const lang: Lang = 'en';
   const t = T[lang];
   const [info, setInfo] = useState<Info | null>(null);
   const [fatal, setFatal] = useState<string | null>(null);
@@ -336,18 +336,6 @@ export default function JoinPage() {
 
   const shell = (children: React.ReactNode) => (
     <main className="mx-auto min-h-screen max-w-lg bg-ground px-4 py-6 text-ink">
-      <div className="mb-4 flex justify-end gap-1 text-xs">
-        {(['hi', 'en'] as Lang[]).map((l) => (
-          <button
-            key={l}
-            type="button"
-            onClick={() => setLang(l)}
-            className={clsx('rounded border px-2 py-1', lang === l ? 'border-ink bg-ink text-white' : 'border-line bg-surface')}
-          >
-            {l === 'hi' ? 'हिंदी' : 'English'}
-          </button>
-        ))}
-      </div>
       {children}
     </main>
   );
