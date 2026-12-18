@@ -86,7 +86,7 @@ function showLogin(setup) {
 async function loadMe(uid) {
   me.id = uid;
   const [m, s] = await Promise.all([
-    sb.from('crm_members').select('name,role,active').eq('user_id', uid).maybeSingle(),
+    sb.from('crm_members').select('name,role,active,must_change').eq('user_id', uid).maybeSingle(),
     sb.from('crm_member_sites').select('site_id').eq('user_id', uid),
   ]);
   if (!m.data || !m.data.active) {
@@ -94,10 +94,39 @@ async function loadMe(uid) {
     $('#out').onclick = signOut; return;
   }
   me.name = m.data.name; me.role = m.data.role; me.sites = (s.data || []).map((x) => x.site_id);
+  if (m.data.must_change && me.role !== 'owner') return showChangePw();
   const r = await sb.from('crm_sites').select('id,name,city').order('name');
   SITES = r.data || [];
   if (!isAdmin() && SITES.length) ui.site = SITES[0].id;
   render();
+}
+
+// First sign-in (or after a reset): the app stays locked until the person picks their own password.
+function showChangePw() {
+  $('#app').innerHTML = `
+  <div class="login">
+    <img class="logo" src="icon-192.png" alt="">
+    <h2 class="center">Set your own password</h2>
+    <div class="tip">Hi ${esc(me.name.split(' ')[0])}, the password you were given is only for the first sign-in. Choose your own to start using the app.</div>
+    <form id="cf" class="card pad">
+      <label class="f">New password (8 or more characters, not your phone number)<input name="pw" type="password" required minlength="8" autocomplete="new-password"></label>
+      <label class="f">Type it again<input name="pw2" type="password" required minlength="8" autocomplete="new-password"></label>
+      <p class="err" id="cerr"></p>
+      <button class="btn pri full" id="cbtn">Save and continue</button>
+    </form>
+    <p class="center"><button class="btn" id="out">Sign out</button></p>
+  </div>`;
+  $('#out').onclick = signOut;
+  $('#cf').onsubmit = async (ev) => {
+    ev.preventDefault();
+    const f = new FormData(ev.target); const pw = String(f.get('pw'));
+    $('#cerr').textContent = '';
+    if (pw !== String(f.get('pw2'))) { $('#cerr').textContent = 'The two passwords are different.'; return; }
+    $('#cbtn').disabled = true;
+    const r = await sb.rpc('crm_change_my_password', { p_new: pw });
+    if (r.error) { $('#cerr').textContent = friendly(r.error); $('#cbtn').disabled = false; return; }
+    toast('Password saved'); loadMe(me.id);
+  };
 }
 
 async function signOut() { await sb.auth.signOut(); staffCache = {}; attCache = {}; location.reload(); }
@@ -299,7 +328,7 @@ async function renderMonth() {
 async function renderPeople() {
   $('#app').innerHTML = shell('<p class="muted">Loading…</p>'); wire();
   const [mm, ms] = await Promise.all([
-    sb.from('crm_members').select('user_id,name,phone,role,active').order('name'),
+    sb.from('crm_members').select('user_id,name,phone,role,active,must_change').order('name'),
     sb.from('crm_member_sites').select('user_id,site_id'),
   ]);
   if (mm.error) { $('#main').innerHTML = `<p class="err">${esc(friendly(mm.error))}</p>`; return; }
@@ -309,11 +338,11 @@ async function renderPeople() {
     <div class="row" style="margin-bottom:10px"><h2 style="margin:0;flex:1">Site leads</h2><button class="btn pri" id="add">Add a lead</button></div>
     <div class="card">${mm.data.map((u) => `
       <div class="person">
-        <div class="pname">${esc(u.name)} <span class="muted">${esc(u.phone)} · ${u.role}${u.active ? '' : ' · switched off'}</span></div>
+        <div class="pname">${esc(u.name)} <span class="muted">${esc(u.phone)} · ${u.role}${u.active ? '' : ' · switched off'}${u.role !== 'owner' && u.must_change ? ' · still on starting password' : ''}</span></div>
         <div class="muted">${u.role === 'lead' ? ((sitesOf[u.user_id] || []).map(sname).map(esc).join(', ') || 'No site yet') : 'All sites'}</div>
         ${u.role !== 'owner' ? `<div class="row" style="margin-top:8px">
           <button class="btn" data-edit="${u.user_id}">Sites</button>
-          <button class="btn" data-pw="${u.user_id}">New password</button>
+          <button class="btn" data-pw="${u.user_id}">Reset password</button>
           <button class="btn" data-act="${u.user_id}" data-on="${u.active}">${u.active ? 'Switch off' : 'Switch on'}</button></div>` : ''}
       </div>`).join('')}</div>
     <dialog id="dlg"></dialog>`;
@@ -323,7 +352,7 @@ async function renderPeople() {
     dlg.innerHTML = `<form class="pad" id="af"><h2>Add a site lead</h2>
       <label class="f">Name<input name="name" required></label>
       <label class="f">Phone number<input name="phone" type="tel" inputmode="numeric" required></label>
-      <label class="f">Starting password (8 or more characters)<input name="pw" required minlength="8" autocomplete="new-password"></label>
+      <label class="f">Starting password (8 or more, e.g. their mobile number; they must change it at first sign-in)<input name="pw" required minlength="8" autocomplete="new-password"></label>
       <label class="f">Role<select name="role"><option value="lead">Site lead</option><option value="admin">Admin (all sites)</option></select></label>
       <div class="muted" style="margin-bottom:6px">Sites</div>${siteBoxes([])}
       <p class="err" id="aerr"></p>
@@ -333,7 +362,7 @@ async function renderPeople() {
       ev.preventDefault(); const f = new FormData(ev.target);
       const r = await sb.rpc('crm_add_member', { p_name: String(f.get('name')).trim(), p_phone: digits(f.get('phone')), p_password: f.get('pw'), p_role: f.get('role'), p_sites: f.getAll('s') });
       if (r.error) { $('#aerr').textContent = friendly(r.error); return; }
-      dlg.close(); toast('Added. Share the app link, phone number and password with them.'); renderPeople();
+      dlg.close(); toast('Added. Share the app link, phone number and starting password. They will set their own at first sign-in.'); renderPeople();
     };
   };
   for (const b of document.querySelectorAll('[data-edit]')) b.onclick = () => {
@@ -351,13 +380,13 @@ async function renderPeople() {
     };
   };
   for (const b of document.querySelectorAll('[data-pw]')) b.onclick = () => {
-    dlg.innerHTML = `<form class="pad" id="pf"><h2>New password</h2><label class="f">New password (8 or more characters)<input name="pw" required minlength="8" autocomplete="new-password"></label><p class="err" id="perr"></p>
+    dlg.innerHTML = `<form class="pad" id="pf"><h2>Reset password</h2><label class="f">Starting password (8 or more). They must change it at next sign-in<input name="pw" required minlength="8" autocomplete="new-password"></label><p class="err" id="perr"></p>
       <div class="row"><button class="btn pri" style="flex:1">Save</button><button class="btn" type="button" id="cx">Cancel</button></div></form>`;
     dlg.showModal(); $('#cx').onclick = () => dlg.close();
     $('#pf').onsubmit = async (ev) => {
       ev.preventDefault(); const r = await sb.rpc('crm_set_password', { p_user: b.dataset.pw, p_password: new FormData(ev.target).get('pw') });
       if (r.error) return ($('#perr').textContent = friendly(r.error));
-      dlg.close(); toast('Password changed');
+      dlg.close(); toast('Reset. They must set their own at next sign-in.'); renderPeople();
     };
   };
   for (const b of document.querySelectorAll('[data-act]')) b.onclick = async () => {

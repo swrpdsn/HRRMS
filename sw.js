@@ -1,5 +1,5 @@
 // App shell cache. Data always comes live from the server.
-const CACHE = 'credence-att-v1';
+const CACHE = 'credence-att-v2';
 const SHELL = ['./', './index.html', './app.js', './manifest.webmanifest', './icon-192.png', './icon-512.png', './apple-touch-icon.png'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL)).then(() => self.skipWaiting())); });
 self.addEventListener('activate', (e) => {
